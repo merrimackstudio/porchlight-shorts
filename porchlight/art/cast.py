@@ -1,0 +1,212 @@
+"""Original, articulated characters and foreground props for Lantern Lane."""
+
+from math import atan2, cos, hypot, pi, sin
+
+from .engine import tr
+
+NAVY = "232042"
+RED = "fb4249"
+GOLD = "ffd257"
+MILK = "fff1ca"
+HAIR = "44203a"
+BROWN = "773751"
+MINT = "38eec5"
+
+
+def segment(s, p, x, y, u, v, z, width, col, depth=None):
+    s.box(
+        p,
+        (x + u) / 2,
+        (y + v) / 2,
+        z,
+        hypot(u - x, v - y) + 0.01,
+        width,
+        depth or width,
+        col,
+        rz=atan2(v - y, u - x),
+        r=0.018,
+    )
+
+
+def ring(s, p, x, y, z, r, w, d, c, count=16):
+    for j in range(count):
+        a = j * 2 * pi / count
+        s.box(p, x + r * cos(a), y + r * sin(a), z, w, r * 2 * pi / count * 1.04, d, c, rz=a, r=0.014)
+
+
+def bike(s, p):
+    b = s.box
+    for x in (-0.91, 0.91):
+        ring(s, p, x, 0.56, 0, 0.50, 0.126, 0.153, NAVY, 22)
+        ring(s, p, x, 0.56, 0.054, 0.435, 0.055, 0.045, "ebf7fa", 20)
+        for n in range(5):
+            b(p, x, 0.56, 0, 0.014, 0.83, 0.023, "99b0dc", rz=n * pi / 5)
+        b(p, x, 0.56, 0.075, 0.15, 0.15, 0.18, GOLD)
+    for a in [
+        (-0.91, 0.56, -0.28, 1.15),
+        (-0.91, 0.56, -0.11, 0.52),
+        (-0.11, 0.52, 0.64, 1.15),
+        (-0.1, 0.52, -0.33, 1.38),
+        (-0.28, 1.15, 0.61, 1.15),
+        (0.91, 0.56, 0.51, 1.53),
+    ]:
+        segment(s, p, *a, 0.09, 0.093, MINT)
+    b(p, -0.36, 1.36, 0.08, 0.49, 0.133, 0.32, NAVY, rz=0.035)
+    b(p, 0.55, 1.54, 0.05, 0.11, 0.09, 0.64, "abbdea")
+    for side in [-1, 1]:
+        b(p, 0.55, 1.55, 0.055 + side * 0.3, 0.26, 0.12, 0.123, NAVY, rz=0.12)
+    ring(s, p, -0.11, 0.52, 0.17, 0.14, 0.06, 0.04, GOLD, 12)
+    segment(s, p, -0.11, 0.51, -0.27, 0.39, 0.22, 0.063, NAVY)
+    b(p, -0.27, 0.38, 0.25, 0.24, 0.075, 0.16, "f94b35")
+    b(p, 0.74, 1.28, 0.06, 0.18, 0.18, 0.18, MILK, glow=1)
+
+
+def pizza(s, p):
+    b = s.box
+    b(p, 0, 0, 0, 1.36, 0.18, 1.04, "db884b", r=0.035)
+    b(p, 0, 0.105, 0, 1.4, 0.075, 1.08, "ffce83", r=0.02)
+    b(p, 0, -0.006, 0.529, 1.37, 0.12, 0.03, RED)
+    for j in range(-5, 6, 2):
+        b(p, 0.11 * j, 0, 0.55, 0.11, 0.103, 0.02, MILK)
+    for j in range(10):
+        a = j * pi / 10
+        b(p, 0, 0.153, 0, 0.2, 0.016, 0.86, RED, ry=a)
+        b(p, 0, 0.168, 0, 0.175, 0.015, 0.72, GOLD, ry=a)
+    for x, z in ((0, 0), (-0.23, 0.03), (0.2, 0.08), (0.04, -0.21), (-0.06, 0.23)):
+        b(p, x, 0.183, z, 0.112, 0.02, 0.112, "d92437", ry=0.4)
+
+
+def key(s, p):
+    ring(s, p, 0, 0.26, 0, 0.178, 0.1, 0.1, GOLD, 10)
+    s.box(p, 0, -0.14, 0, 0.116, 0.56, 0.1, GOLD)
+    for y in (-0.22, -0.37):
+        s.box(p, 0.09, y, 0, 0.19, 0.092, 0.1, GOLD)
+
+
+def actor(
+    s, p, t, *, pip=False, mood="smile", walk=0, carry=False, turn=0, nod=0, wave=0, tap=0, blink=0
+):
+    b = s.box
+    if pip:
+        p = p @ tr(k=0.82)
+    walk_angle = sin(t * 10) * walk
+    bob = 0.047 * walk * (1.0 - cos(t * 20)) + 0.012 * sin(t * 3.5)
+    p = p @ tr(y=bob, rz=-0.044 * walk_angle)
+    skin = "ed975e" if pip else "ffb47f"
+    jacket = "349dff" if pip else "ed3344"
+    trim = "6beae7" if pip else "ffaf35"
+    for side in (-1, 1):
+        leg = p @ tr(0.245 * side, 0.96, 0, rx=side * 0.67 * walk_angle)
+        b(leg, 0, -0.376, 0, 0.46, 0.78, 0.52, "313264" if not pip else "283059", r=0.06)
+        b(leg, 0, -0.76, 0.077, 0.486, 0.262, 0.703, jacket, r=0.07)
+        b(leg, 0, -0.89, 0.08, 0.50, 0.124, 0.725, MILK, r=0.036)
+        for i in range(2):
+            b(leg, 0, -0.68, 0.297 + i * 0.066, 0.26, 0.041, 0.049, MILK)
+    p = p @ tr(ry=0.082 * walk_angle, rx=0.11 * walk)
+    # Boxy bomber, long cuffs and contrasting knit details.
+    b(p, 0, 1.407, 0, 1.02, 1.04, 0.64, jacket, r=0.09)
+    b(p, 0, 1, 0, 1.05, 0.15, 0.677, trim)
+    b(p, 0, 1.45, 0.331, 0.046, 0.81, 0.035, MILK)
+    b(p, 0, 1.88, -0.06, 1.115, 0.244, 0.846, trim if pip else "c32137", r=0.08)
+    if not pip:
+        b(p, 0, 1.45, -0.47, 1.08, 1.02, 0.5, "bb2238", r=0.076)
+        b(p, 0, 1.53, -0.739, 0.67, 0.48, 0.064, GOLD)
+        b(p, 0, 1.53, -0.783, 0.28, 0.28, 0.04, RED, rz=0.785)
+    for i in [-1, 1]:
+        b(p, 0.137 * i, 1.687, 0.367, 0.045, 0.36, 0.044, MILK, rz=0.12 * i)
+        b(p, 0.153 * i, 1.49, 0.371, 0.063, 0.084, 0.056, NAVY)
+        arm = p @ tr(0.70 * i, 1.73, 0, rx=-0.43 * walk_angle * i, rz=i * 0.07)
+        if carry:
+            arm = p @ tr(0.674 * i, 1.655, 0, rx=-1.155, ry=-i * 0.18)
+        if wave and i == 1:
+            arm = p @ tr(0.62, 1.68, 0, rx=-0.43, rz=wave * (2.37 + 0.29 * sin(t * 14)))
+        if tap and i == 1:
+            arm = p @ tr(0.648, 1.73, 0, rx=-1.23 - tap * 0.78, ry=-0.15)
+        b(arm, 0, -0.216, 0, 0.413, 0.72, 0.534, jacket, r=0.09)
+        b(arm, 0, -0.5, 0, 0.418, 0.12, 0.546, trim)
+        b(arm, 0, -0.755, 0, 0.383, 0.382, 0.404, skin, r=0.081)
+        b(arm, -i * 0.158, -0.69, 0.109, 0.128, 0.191, 0.176, skin)
+    if carry:
+        pizza(s, p @ tr(0, 1.69, 0.84, rx=0.049 + 0.035 * walk_angle))
+    # Offset pivot at the neck. Faces look along local +Z.
+    head = (
+        p
+        @ tr(
+            0,
+            2.025,
+            0,
+            rx=nod + 0.025 * sin(t * 3),
+            ry=turn,
+            rz=0.041 * sin(2.5 * t) + 0.04 * walk_angle,
+        )
+        @ tr(y=0.474)
+    )
+    b(head, 0, 0, 0, 1.34, 1.2, 1.106, skin, r=0.14)
+    b(head, 0, 0.31, -0.279, 1.47, 0.81, 0.807, HAIR, r=0.12)
+    for i in (-1, 1):
+        b(head, i * 0.665, -0.038, 0.009, 0.199, 0.345, 0.24, skin)
+        b(head, i * 0.652, 0.21, 0.212, 0.157, 0.503, 0.431, HAIR, rx=-0.11)
+        if not pip:
+            b(head, i * 0.717, -0.208, 0.119, 0.107, 0.143, 0.127, GOLD)
+            b(head, i * 0.578, -0.34, -0.41, 0.349, 0.94, 0.474, HAIR, rx=0.13, rz=0.19 * i)
+    if pip:
+        for i in range(5):
+            b(
+                head,
+                (i - 2) * 0.278,
+                0.526 + 0.085 * sin(i * 2),
+                0.33,
+                0.431,
+                0.47,
+                0.595,
+                HAIR if i % 2 else "56203b",
+                rx=-0.13,
+                rz=0.3,
+            )
+        b(head, 0, 0.723, 0.016, 1.346, 0.334, 0.914, HAIR, rz=0.064)
+        b(head, 0.211, 0.888, 0.29, 0.444, 0.23, 0.413, BROWN, rz=0.33)
+        b(head, 0.456, 0.384, 0.635, 0.09, 0.243, 0.057, trim, rz=0.22)
+    else:
+        for j in range(3):
+            b(head, -0.396 + 0.398 * j, 0.396 + 0.057 * j, 0.45, 0.48, 0.236, 0.304, HAIR, rz=0.19)
+        b(head, 0, 0.589, -0.04, 1.511, 0.48, 1.327, jacket, r=0.122)
+        b(head, 0, 0.806, -0.04, 1.246, 0.186, 1.106, RED, r=0.084)
+        b(head, 0, 0.918, -0.04, 0.185, 0.085, 0.182, GOLD)
+        b(head, 0, 0.424, 0.668, 1.605, 0.128, 0.623, RED, rx=0.07)
+        b(head, 0, 0.396, 0.872, 1.525, 0.084, 0.206, "a31e39")
+        b(head, 0, 0.642, 0.636, 0.253, 0.253, 0.04, MILK, rz=pi / 4)
+        b(head, 0, 0.642, 0.664, 0.13, 0.13, 0.03, GOLD, rz=pi / 4)
+        b(head, 0, 0.035, -0.696, 0.62, 0.74, 0.676, HAIR, rx=0.36)
+    surprise = mood == "wow"
+    for i in (-1, 1):
+        x = i * 0.293
+        z = 0.563
+        h = (0.217 if surprise else 0.173) * (1 - 0.94 * blink)
+        b(head, x, 0.000, z, 0.122, h, 0.04, "281934", r=0.038)
+        if blink < 0.48:
+            b(head, x - 0.017, 0.041, z + 0.024, 0.045, 0.049, 0.015, "fff9db", glow=0.4)
+            b(head, x + 0.02, -0.035, z + 0.024, 0.027, 0.022, 0.015, BROWN)
+        b(
+            head,
+            x,
+            0.188 + (0.047 if surprise else 0) + (0.047 * i if mood == "huh" else 0),
+            z,
+            0.209,
+            0.047,
+            0.044,
+            HAIR,
+            rz=-0.115 * i if surprise else 0.101 * i,
+        )
+        b(head, i * 0.392, -0.164, 0.557, 0.169, 0.064, 0.021, "ff776f")
+        for j in (0, 1):
+            b(head, i * (0.34 + j * 0.058), -0.155, 0.575, 0.017, 0.039, 0.014, "ffd2a0", rz=-0.26)
+    if mood == "smile":
+        segment(s, head, -0.135, -0.183, -0.063, -0.24, 0.575, 0.04, HAIR)
+        segment(s, head, 0.135, -0.183, 0.063, -0.24, 0.575, 0.04, HAIR)
+        b(head, 0, -0.24, 0.575, 0.137, 0.04, 0.03, HAIR)
+    elif mood == "joy":
+        b(head, 0, -0.22, 0.575, 0.301, 0.173, 0.04, HAIR, r=0.06)
+        b(head, 0, -0.17, 0.604, 0.254, 0.061, 0.018, MILK)
+        b(head, 0, -0.287, 0.604, 0.172, 0.04, 0.018, "ff6b68")
+    else:
+        b(head, 0, -0.228, 0.57, 0.147, 0.154 if surprise else 0.036, 0.04, HAIR)
