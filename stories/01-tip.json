@@ -1,0 +1,33 @@
+{
+ "slug": "the-tip",
+ "idea": "A pizza courier's little brother repays a gift by secretly building her first house on an empty town plot.",
+ "tags": ["pizza","town","delivery","building","siblings","house"],
+ "continuity": [
+   "Mira, a courier in a red cap, saved for fifty shifts to buy her brother a mint bicycle.",
+   "Her brother wears a blue hoodie. He built the house in fifty nights.",
+   "A freestanding door appears first. Two knocks trigger the build. This is fictional game logic."
+ ],
+ "sources": [
+  {"url":"https://support.google.com/youtube/answer/1311392?hl=en","note":"Original fictional story and staging. No remixed footage or real-world claims."},
+  {"url":"https://en.help.roblox.com/hc/en-us/articles/115001708126-Roblox-Name-and-Logo-Guidelines","note":"Use original geometry and names. No platform logos, game maps or implied sponsorship."},
+  {"url":"https://huggingface.co/kyutai/tts-voices","note":"Alba MacKenna voice reference. CC BY 4.0. Attribution in the suggested description."}
+ ],
+ "story":{
+  "title":"My Pizza Delivery Came With a House",
+  "description":"Two knocks on a door in an empty lot. My little brother had been hiding something for fifty nights.\n\nAn original animated town story from Lantern Lane. Fictional characters and sets.",
+  "note":"KNOCK TWICE",
+  "beats":[
+   {"shot":"tip","line":"My tip was a house.","tail":0.13},
+   {"shot":"run","line":"It was my last pizza delivery of the night."},
+   {"shot":"lot","line":"The address took me to an empty lot.","tail":0.25},
+   {"shot":"receipt","line":"The instructions said, knock twice."},
+   {"shot":"door","line":"On what?","tail":1.05},
+   {"shot":"knock","line":"Oh.","tail":1.22},
+   {"shot":"build","line":"On the second knock, a whole house built itself!","tail":0.2},
+   {"shot":"welcome","line":"And who opened the door? My little brother.","tail":0.16},
+   {"shot":"bike","line":"See that bike? I worked fifty shifts to buy it for him."},
+   {"shot":"siblings","line":"He spent fifty nights","tail":0.14},
+   {"shot":"home","line":"building me a home.","tail":0.85}
+  ]
+ }
+}
