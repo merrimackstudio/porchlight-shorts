@@ -1,0 +1,21 @@
+x-studio: &studio
+  build: .
+  image: porchlight-shorts:local
+  init: true
+  volumes:
+    - work:/studio/state
+    - models:/home/editor/.cache
+    - ./stories:/studio/stories:ro
+    - ./porchlight.toml:/studio/porchlight.toml:ro
+services:
+  dashboard:
+    <<: *studio
+    ports:
+      - "127.0.0.1:8787:8787"
+    command: ["serve", "--container"]
+  worker:
+    <<: *studio
+    command: ["worker"]
+volumes:
+  work:
+  models:

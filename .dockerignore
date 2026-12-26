@@ -1,0 +1,15 @@
+*
+!porchlight/
+!porchlight/**
+!stories/
+!stories/**
+!pyproject.toml
+!README.md
+!LICENSE
+!porchlight.toml
+**/__pycache__
+**/*.pyc
+**/*.env
+**/*.pem
+**/*secret*
+**/*token*

@@ -1,0 +1,17 @@
+series = "Lantern Lane"
+niche = "Roblox town stories"
+language = "en"
+width = 1080
+height = 1920
+fps = 30
+max_seconds = 55
+style = "lantern"
+script_engine = "editor"
+trends = "local"
+seeds = "stories"
+state = "state"
+budget_usd = 0.0
+cpu_hour_usd = 0.0
+retry_limit = 2
+# Set script_engine = "ollama" for new original scripts using a local model.
+model = "qwen3:4b"
