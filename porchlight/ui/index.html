@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#14131c">
+<title>Porchlight • Review desk</title>
+<link rel="stylesheet" href="/assets/style.css">
+<script defer src="/assets/app.js"></script>
+</head>
+<body>
+<header><div class="brand"><svg aria-hidden="true" viewBox="0 0 36 36"><path fill="#ffde70" d="M2 15 18 2l16 13v17H22V21h-8v11H2Z"/><path fill="#171621" d="M15 12h6v5h-6z"/></svg>Porchlight</div><span id="series"></span><span class="mode" id="mode">Local</span></header>
+<main>
+<aside><div class="section"><h2>Episodes</h2><button id="queue" aria-label="Queue the next story">+ New</button></div>
+<div id="jobs"></div>
+<small>New episodes go to the local worker. Review each one before it can leave this device.</small>
+</aside>
+<section id="desk">
+<div id="empty"><p class="eyebrow">REVIEW DESK</p><h1>Your first story starts here.</h1><p id="hint">Queue a story and run <code>porchlight worker</code> to begin.</p></div>
+<div id="episode" hidden>
+<div class="section"><h1 id="title"></h1><span id="state"></span></div>
+<div id="layout">
+<div id="screen"><video controls playsinline id="video" preload="metadata" aria-label="Episode preview"></video>
+<div id="wait">Waiting for the render</div><p class="time" id="stats"></p><p class="time" id="previewNote" hidden>WebM preview · Full MP4 in Story</p></div>
+<div id="tools">
+<nav aria-label="Review options">
+<button data-tab="story" class="active">Story</button>
+<button data-tab="review">Release</button>
+<button data-tab="next">Next cut</button>
+</nav>
+<section id="story">
+<div id="checks"></div><h2>Story beats</h2><div id="lines"></div>
+<details><summary>Research &amp; continuity</summary><div id="sources"></div></details>
+<div class="downloads" id="downloads"></div>
+</section>
+<section id="review" hidden>
+<div id="blocked">Complete the quality checks before review.</div>
+<form id="release" hidden>
+<div id="channel"></div>
+<label>Title<input name="title" maxlength="100" required></label>
+<label>Description<textarea rows="5" name="description"></textarea></label>
+<label>Visibility<select name="visibility"><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public immediately</option><option value="scheduled">Private now, public on schedule</option></select></label>
+<label id="schedule" hidden>Publish in your local time<input name="publish_at" type="datetime-local"></label>
+<label>Made for kids?<select name="made_for_kids" required><option value="">Decide for this episode</option><option value="yes">Yes</option><option value="no">No</option></select></label>
+<small>Review the intended audience, subject and characters. <a href="https://support.google.com/youtube/answer/9528076" target="_blank" rel="noreferrer">Audience guidance</a></small>
+<label>Disclose altered or synthetic content?<select name="synthetic" required><option value="">Decide for this episode</option><option value="yes">Yes</option><option value="no">No</option></select></label>
+<small>Check realistic audio, visuals and AI-generated music. <a href="https://support.google.com/youtube/answer/14328491" target="_blank" rel="noreferrer">AI disclosure guidance</a></small>
+<p class="notice" id="notice"></p>
+<small>Subscriber notifications are off. Scheduling makes the video public at the selected time.</small>
+<label class="check"><input type="checkbox" name="confirm" required>I have watched this cut and checked facts, rights, credit, originality, audience and disclosure. I approve these settings.</label>
+<button type="submit" id="simulate">Simulate request</button>
+<button type="submit" class="accent" id="upload" hidden>Upload to YouTube</button>
+<pre id="response"></pre>
+</form>
+</section>
+<section id="next" hidden>
+<h2>YouTube Analytics</h2>
+<p>Review engaged views and retention for the uploaded episode. Look for the first moment where viewers leave.</p>
+<button id="watch">Load recent reports</button><div id="report"></div>
+<h2>Editor’s direction</h2>
+<small>Your choices guide the next available seed, local writer and lighting. These notes are yours, separate from YouTube metrics.</small>
+<form id="direction">
+<label>Priority theme<input name="topic" maxlength="90" placeholder="sibling rivalry"></label>
+<label>Opening idea<input name="hook" maxlength="220" placeholder="Start with the consequence"></label>
+<label>Lighting<select name="style"><option value="lantern">Lantern dusk</option><option value="sunny">Bright afternoon</option><option value="neon">Neon twilight</option></select></label>
+<label>Staging note<textarea rows="2" name="visual" maxlength="200" placeholder="Show the clue before the reaction"></textarea></label>
+<button class="accent">Save direction</button></form>
+</section>
+</div>
+</div></div>
+</section>
+</main>
+<footer><span>Porchlight · Single-operator studio</span><a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a><a href="https://policies.google.com/privacy">Google Privacy Policy</a><a href="https://myaccount.google.com/permissions">Revoke access</a><details><summary>Privacy</summary>No ads or tracking. Jobs and credentials stay local. If you turn on YouTube, the app sends approved uploads to Google and can read your channel and analytics on request. Run <code>porchlight disconnect</code> to remove local authorization and YouTube records. It leaves your YouTube videos intact. By using the integration, you agree to YouTube’s Terms of Service.</details></footer>
+<div id="message" role="status" hidden></div>
+</body></html>
