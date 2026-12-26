@@ -24,3 +24,41 @@ jobs:
       - run: node --check porchlight/ui/app.js
       - run: porchlight run --dry-run
       - run: docker compose config --quiet
+
+  container:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the local CPU image
+        run: docker compose build worker
+      - name: Start the dashboard and worker with empty volumes
+        run: |
+          docker compose up -d --no-build --pull never
+          curl --retry 15 --retry-delay 2 --retry-all-errors --fail --silent --show-error http://127.0.0.1:8787/api |
+            python3 -c 'import json, sys; state=json.load(sys.stdin); assert not state["live"] and not state["jobs"]'
+          docker compose exec -T worker porchlight run --dry-run
+      - name: Verify voice dependencies, shared storage and software graphics
+        run: |
+          docker compose exec -T -e HF_HUB_OFFLINE=1 worker python - <<'PY'
+          import os
+          from pathlib import Path
+          from pocket_tts import TTSModel
+          from porchlight.art.engine import Renderer
+          from porchlight.art.director import stage
+          assert os.getuid() != 0
+          assert TTSModel is not None
+          assert os.access(Path.home() / ".cache", os.W_OK)
+          engine = Renderer(270, 480)
+          frame = engine.render(stage("tip", .6, 1., 2.))
+          assert frame.size == (270, 480)
+          engine.close()
+          Path("state/worker-ready").touch()
+          PY
+          docker compose exec -T dashboard test -f state/worker-ready
+      - name: Stop the disposable services
+        if: always()
+        run: docker compose down
