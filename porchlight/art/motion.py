@@ -169,6 +169,32 @@ class ActingPose:
     chest: float
     breath: float
     hand: float
+    eyelid: float = 0.0
+    brow_slant: float = 0.0
+
+
+# Expressive hand poses in the same local coordinates as the existing arm rig.
+# They can be blended from locomotion/idle and never override prop contact.
+STORY_WALKS = {"bus_stop": 1.75, "town_reunion": 1.60}
+
+STORY_GESTURES = {
+    "search": {1: (0.72, 2.48, 0.33)},
+    "worry": {-1: (-0.33, 1.42, 0.48), 1: (0.33, 1.42, 0.48)},
+    "point": {1: (1.39, 1.90, 0.34)},
+    "relief": {-1: (-1.20, 1.66, 0.39), 1: (1.20, 1.66, 0.39)},
+    "listen": {},
+}
+
+
+def gesture_target(name: str, side: int, amount: float, neutral: Vec) -> Vec:
+    """Blend a named gesture over the underlying pose; locked grips take priority."""
+    if name not in STORY_GESTURES or side not in (-1, 1):
+        raise ValueError("Invalid story gesture")
+    if not np.isfinite([amount, *neutral]).all():
+        raise ValueError("Nonfinite gesture")
+    target = STORY_GESTURES[name].get(side, neutral)
+    q = smooth(amount)
+    return tuple(a + (b - a) * q for a, b in zip(neutral, target, strict=True))
 
 
 def pulse(t: float, begin: float, peak: float, end: float) -> float:
@@ -233,6 +259,82 @@ def act(name: str, u: float, t: float, phase: float = 0.0) -> ActingPose:
             0.26 * crouch,
             breath,
             crouch,
+        )
+    if name in STORY_GESTURES:
+        # Lead with eyes, follow with head and shoulders, then hold the readable
+        # silhouette long enough for a viewer to recognize the intention.
+        lead = pulse(u, 0.02, 0.18, 0.88)
+        head = pulse(u, 0.09, 0.38, 0.97)
+        hold = smooth((u - 0.14) / 0.24) * (1 - smooth((u - 0.80) / 0.20))
+        if name == "search":
+            scan = sin(2 * pi * (u - 0.12))
+            return ActingPose(
+                lead * scan,
+                0.42 * head * scan,
+                -0.08 * hold,
+                0.035 * hold,
+                0.025 * hold,
+                blink,
+                0.05 * head,
+                breath,
+                hold,
+                0.25 * hold,
+                -0.08 * hold,
+            )
+        if name == "worry":
+            return ActingPose(
+                -0.6 * lead,
+                -0.13 * head,
+                0.12 * head,
+                0.025 * hold,
+                0.05 * hold,
+                blink,
+                0.12 * hold,
+                breath,
+                hold,
+                -0.15 * hold,
+                0.28 * hold,
+            )
+        if name == "point":
+            return ActingPose(
+                lead,
+                0.30 * head,
+                -0.04 * head,
+                0.05 * hold,
+                0.02 * hold,
+                blink,
+                -0.045 * head,
+                breath,
+                hold,
+                0.10 * hold,
+                -0.10 * hold,
+            )
+        if name == "relief":
+            return ActingPose(
+                0.25 * lead,
+                0.10 * head,
+                -0.10 * head,
+                0.055 * hold,
+                0.06 * hold,
+                blink,
+                -0.11 * hold,
+                breath,
+                hold,
+                -0.12 * hold,
+                -0.12 * hold,
+            )
+        return ActingPose(
+            0.35 * lead,
+            0.15 * head,
+            0.14 * pulse(u, 0.34, 0.52, 0.77),
+            0.025 * hold,
+            0,
+            blink,
+            0.05 * hold,
+            breath,
+            0,
+            -0.06 * hold,
+            0.08 * hold,
         )
     if name == "idle":
         return ActingPose(
