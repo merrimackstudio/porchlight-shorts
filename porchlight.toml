@@ -6,6 +6,8 @@ height = 1920
 fps = 30
 max_seconds = 55
 style = "lantern"
+# Deterministic planted-foot and target-based acting system.
+animation_engine = "motion_v2"
 script_engine = "editor"
 trends = "local"
 seeds = "stories"

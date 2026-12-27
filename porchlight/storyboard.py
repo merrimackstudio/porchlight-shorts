@@ -17,6 +17,7 @@ SHOTS = {
     "shop": "Wide view of the pizza shop and its neon sign.",
     "key": "Pip presents a gold house key.",
     "window": "A house window flashes a light signal.",
+    "exchange": "Mira gently passes a small wrapped box to Pip; hold the shared grip for a beat.",
 }
 
 
@@ -31,6 +32,7 @@ def board(ctx):
         ctx.dir / "board.json",
         dict(
             style=ctx.cfg.style,
+            animation_engine=ctx.cfg.animation_engine,
             note=story.note,
             series=ctx.cfg.series,
             scenes=[shot.model_dump() for shot in shots],

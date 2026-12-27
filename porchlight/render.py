@@ -8,14 +8,57 @@ import numpy as np
 
 from .art.director import stage
 from .art.engine import Renderer
+from .art.face import sample
+from .art.interaction import contact_cues
 from .art.type import label
 from .models import dump, read
 
 
-def draw(engine, board, t):
+def draw(engine, board, t, motion_audit=None):
     sc = next((s for s in board["scenes"] if t < s["end"]), board["scenes"][-1])
     span = sc["end"] - sc["start"]
-    s = stage(sc["shot"], (t - sc["start"]) / span, t, span)
+    speaker = sc.get("speaker", "narrator")
+    if speaker != "narrator" and not sc.get("phones"):
+        raise ValueError("Dialogue scene is missing phone alignment")
+    speech = sample(sc["phones"], t) if speaker != "narrator" else None
+    s = stage(
+        sc["shot"],
+        (t - sc["start"]) / span,
+        t,
+        span,
+        board.get("animation_engine", "classic"),
+        sc.get("motion_action"),
+        sc.get("motion_intensity", 1.0),
+        speaker,
+        speech,
+    )
+    if speaker != "narrator" and getattr(s, "speaking_actor", None) != speaker:
+        raise ValueError("Speaker is not staged in this shot")
+    if motion_audit is not None:
+        motion_audit["sampled_frames"] += 1
+        if hasattr(s, "motion_audit"):
+            projected = np.asarray(s.motion_audit["projected"])
+            motion_audit["projected_points"] += len(projected)
+            if not (
+                (projected[:, 0] >= 0.08).all()
+                and (projected[:, 0] <= 0.84).all()
+                and (projected[:, 1] >= 0.24).all()
+                and (projected[:, 1] <= 0.92).all()
+            ):
+                motion_audit["unsafe_frames"] += 1
+            motion_audit["max_camera_retreat"] = max(
+                motion_audit["max_camera_retreat"], s.motion_audit["fit"]
+            )
+        contacts = getattr(s, "motion_contacts", [])
+        motion_audit["stance_samples"] += len(contacts)
+        if contacts:
+            motion_audit["max_contact_error_m"] = max(
+                motion_audit["max_contact_error_m"], max(contacts)
+            )
+        grips = getattr(s, "grip_contacts", [])
+        motion_audit["grip_samples"] += len(grips)
+        if grips:
+            motion_audit["max_grip_error_m"] = max(motion_audit["max_grip_error_m"], max(grips))
     frame = engine.render(s)
     bounds = label(frame, sc, t, board["note"], board["series"])
     return frame, bounds
@@ -49,7 +92,10 @@ def mix(folder, board):
     for sc in board["scenes"]:
         start = sc["start"]
         span = sc["end"] - start
-        if sc["shot"] == "run":
+        if board.get("animation_engine") == "motion_v2":
+            for cue in contact_cues(sc["shot"], start, span):
+                noise(cue.time, cue.level, cue.kind, cue.length)
+        if sc["shot"] == "run" and board.get("animation_engine") != "motion_v2":
             for at in np.arange(0.09, span, 0.316):
                 noise(start + at, 0.034, "tap", 0.17)
         if sc["shot"] == "receipt":
@@ -57,7 +103,7 @@ def mix(folder, board):
         if sc["shot"] == "door":
             noise(start + 0.424 * span, 0.073, "air", 0.28)
             noise(start + 0.57 * span, 0.145)
-        if sc["shot"] == "knock":
+        if sc["shot"] == "knock" and board.get("animation_engine") != "motion_v2":
             for u in (0.472, 0.794):
                 noise(start + u * span, 0.321)
         if sc["shot"] == "build":
@@ -119,10 +165,22 @@ def render(ctx):
     ]
     g = Renderer(c.width, c.height, c.style)
     boxes = []
+    motion_audit = None
+    if board.get("animation_engine", "classic") in ("motion_v1", "motion_v2"):
+        motion_audit = {
+            "sampled_frames": 0,
+            "projected_points": 0,
+            "unsafe_frames": 0,
+            "max_camera_retreat": 1.0,
+            "stance_samples": 0,
+            "grip_samples": 0,
+            "max_grip_error_m": 0.0,
+            "max_contact_error_m": 0.0,
+        }
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     try:
         for i in range(frames):
-            frame, bb = draw(g, board, i / c.fps)
+            frame, bb = draw(g, board, i / c.fps, motion_audit)
             boxes.extend(bb)
             proc.stdin.write(frame.tobytes())
             if i % 60 == 0:
@@ -136,7 +194,10 @@ def render(ctx):
             proc.kill()
         proc.wait()
     (path / "rendering.mp4").replace(path / "short.mp4")
-    dump(path / "layout.json", {"frames": frames, "boxes": boxes})
+    layout = {"frames": frames, "boxes": boxes}
+    if motion_audit is not None:
+        layout["motion_audit"] = motion_audit
+    dump(path / "layout.json", layout)
     preview(path)
 
 

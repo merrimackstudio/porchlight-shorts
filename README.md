@@ -97,3 +97,6 @@ CI uses software rendering and a short silent fixture to test encoding without m
 ## Rights and privacy
 
 Original code and story materials use the [MIT license](LICENSE). Font licenses are included. Model weights, voice references, external executables and services have independent terms. Keep the offered narration credit or provide equivalent attribution. See [component licenses](docs/LICENSES.md), [privacy](docs/PRIVACY.md) and [publishing rules](docs/YOUTUBE.md). No pre-existing music, commercial footage or platform game assets ship with this project.
+
+### Animation engine
+The reusable `motion_v2` engine adds prop-space grip locks and motion-synchronized Foley to the V1 planned footfalls, articulated limbs, layered acting and mobile framing checks. New projects use it in the provided configuration; classic source and outputs remain supported. See [Animation architecture and Blender bridge](docs/ANIMATION.md).

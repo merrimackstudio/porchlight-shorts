@@ -22,6 +22,8 @@ def compose(ctx):
         Spell out numbers and use common spoken words. Use 'my brother' rather than names.
         No copied characters, lyrics, brand names, hashtags, engagement bait or requests for parts.
         Use only these physical scenes and match what is visible precisely: {SHOTS}.
+        Optionally assign motion_action (idle, react, reach, wave, crouch) and motion_intensity (0–1.2) to match visible acting. Prefer anticipation and distinct reactions, not random movement.
+        Optional speaker field: narrator (default), mira or pip. Actual dialogue only: mira in tip/portrait, either in exchange/siblings. All other speech is narration.
         A note is at most 14 characters. For knock allow 1.2 seconds of tail. Other tails 0.1 to 0.45.
         Honor the creator's latest direction where compatible: {ctx.direction}.
         Return only the story as JSON."""

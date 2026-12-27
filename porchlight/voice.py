@@ -7,7 +7,7 @@ import wave
 import numpy as np
 from pocketsphinx import Decoder
 
-from .models import Story, Word, dump, read
+from .models import Phone, Story, Word, dump, read
 
 CREDIT = (
     "AI narration generated with Kyutai Pocket TTS using the Alba MacKenna voice reference "
@@ -16,7 +16,7 @@ CREDIT = (
 )
 
 
-def align(raw: np.ndarray, line: str, rate: int, decoder: Decoder):
+def align(raw: np.ndarray, line: str, rate: int, decoder: Decoder, phones=None):
     tokens = line.split()
     normalized = [re.sub(r"[^a-z']", "", t.lower().replace("’", "'")).strip("'") for t in tokens]
     unknown = [
@@ -56,10 +56,30 @@ def align(raw: np.ndarray, line: str, rate: int, decoder: Decoder):
     segs = [s for s in (decoder.seg() or []) if not s.word.startswith(("<", "["))]
     if [s.word.split("(")[0] for s in segs] != normalized:
         raise ValueError(f"Acoustic alignment incomplete for {line!r}. Please rephrase.")
-    return [
+    marks = [
         Word(text=w, start=s.start_frame / 100, end=(s.end_frame + 1) / 100)
         for w, s in zip(tokens, segs)
     ]
+    if phones is not None:
+        decoder.set_alignment()
+        decoder.start_utt()
+        decoder.process_raw(data, False, True)
+        decoder.end_utt()
+        for word in decoder.get_alignment():
+            if word.name.startswith(("<", "[")):
+                continue
+            for phone in word:
+                if phone.duration > 0:
+                    phones.append(
+                        Phone(
+                            phone=phone.name,
+                            start=phone.start / 100,
+                            end=(phone.start + phone.duration) / 100,
+                        )
+                    )
+        if not phones:
+            raise ValueError("No phone alignment for dialogue")
+    return marks
 
 
 def synthesize(ctx):
@@ -89,7 +109,8 @@ def track(ctx, rate, say):
     total = 0
     for i, b in enumerate(story.beats):
         samples = say(b.line, i)
-        marks = align(samples, b.line, rate, decoder)
+        phones = [] if b.speaker != "narrator" else None
+        marks = align(samples, b.line, rate, decoder, phones)
         # Keep space for breaths but remove arbitrary model padding.
         begin = max(0, round((marks[0].start - 0.075) * rate))
         end = min(len(samples), round((marks[-1].end + 0.10) * rate))
@@ -100,11 +121,20 @@ def track(ctx, rate, say):
         for w in marks:
             w.start = round(w.start + (total - begin) / rate, 4)
             w.end = round(w.end + (total - begin) / rate, 4)
+        cue_rows = []
+        for phone in phones or []:
+            start = max(total / rate, phone.start + (total - begin) / rate)
+            finish = min((total + len(clip)) / rate, phone.end + (total - begin) / rate)
+            if finish > start:
+                cue_rows.append(
+                    Phone(phone=phone.phone, start=round(start, 4), end=round(finish, 4)).model_dump()
+                )
         timing.append(
             dict(
                 start=total / rate,
                 end=(total + len(clip)) / rate,
                 words=[w.model_dump() for w in marks],
+                phones=cue_rows,
             )
         )
         total += len(clip)
