@@ -111,6 +111,19 @@ def verify(ctx, save=True):
             any(claim in row["supports"] for row in research["sources"]) for claim in research["claims"]
         ),
     }
+    if b.get("animation_engine", "classic") in ("motion_v1", "motion_v2"):
+        audit = layout.get("motion_audit", {})
+        checks["motion_samples"] = audit.get("sampled_frames") == layout["frames"]
+        checks["motion_framing"] = (
+            audit.get("unsafe_frames") == 0 and audit.get("projected_points", 0) > 0
+        )
+        checks["motion_contact"] = audit.get("max_contact_error_m", float("inf")) <= 0.011
+        if any(sc.shot == "run" for sc in s):
+            checks["motion_contact"] &= audit.get("stance_samples", 0) > 0
+    if b.get("animation_engine") == "motion_v2":
+        checks["grip_contact"] = audit.get("max_grip_error_m", float("inf")) <= 0.011
+        if any(sc.shot in {"run", "tip", "receipt", "lot", "knock", "exchange"} for sc in s):
+            checks["grip_contact"] &= audit.get("grip_samples", 0) > 0
     report = {
         "passed": all(checks.values()),
         "checks": checks,
@@ -121,6 +134,8 @@ def verify(ctx, save=True):
         "digest": digest(p),
         "manual": research["review"],
     }
+    if b.get("animation_engine", "classic") in ("motion_v1", "motion_v2"):
+        report["motion_audit"] = layout.get("motion_audit", {})
     if save:
         dump(p / "quality.json", report)
     if not report["passed"]:

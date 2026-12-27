@@ -1,10 +1,15 @@
 """Continuous camera paths, stage blocking and performance beats."""
 
+from dataclasses import replace
 from math import exp, pi, sin
 from random import Random
 
+import numpy as np
+
 from .cast import GOLD, MILK, MINT, actor, bike, key, pizza
 from .engine import Stage, tr
+from .interaction import Grip, knock_weight, transfer_progress
+from .motion import Gait, act, fit_camera, project_points
 from .town import door, ease, house, pop, shop, street
 
 
@@ -31,17 +36,90 @@ def sparkle(s, p, u, n=31):
             )
 
 
-def stage(shot, u, t, duration):
+def stage(
+    shot,
+    u,
+    t,
+    duration,
+    animation_engine="classic",
+    motion_action=None,
+    motion_intensity=1.0,
+    speaker="narrator",
+    speech=None,
+):
     s = Stage()
     street(s, t)
     a = tr()
     v = ease(u)
     blink = max(0, 1 - abs((t + 0.31) % 2.54 - 1.27) / 0.084)
+    motion = animation_engine in ("motion_v1", "motion_v2")
+    contacts = animation_engine == "motion_v2"
+    if animation_engine not in ("classic", "motion_v1", "motion_v2"):
+        raise ValueError("Unknown animation engine")
+    focus = []
+    action = {
+        "tip": "react",
+        "portrait": "react",
+        "lot": "react",
+        "receipt": "reach",
+        "knock": "reach",
+        "welcome": "wave",
+        "siblings": "react",
+        "home": "wave",
+        "key": "wave",
+        "exchange": "react",
+    }.get(shot, "idle")
+    if motion_action is not None:
+        action = motion_action
+
+    def performance(phase=0.0):
+        p = act(action, u, t, phase=phase)
+        return replace(
+            p,
+            gaze=p.gaze * motion_intensity,
+            head_turn=p.head_turn * motion_intensity,
+            head_nod=p.head_nod * motion_intensity,
+            eyebrow=p.eyebrow * motion_intensity,
+            mouth=p.mouth * motion_intensity,
+            chest=p.chest * motion_intensity,
+            hand=min(1.0, p.hand * motion_intensity),
+        )
+
+    # Preserve deliberate macro shots; fit whole people for wide and medium shots.
+    whole = shot in {"run", "lot", "welcome", "siblings", "home", "key", "bike", "exchange"} or (
+        contacts and shot == "knock"
+    )
+
+    def targets(p, small=False):
+        if whole:
+            k = 0.82 if small else 1.0
+            for x in (-0.82, 0.82):
+                for y in (0.06, 3.48):
+                    for z in (-0.4, 0.4):
+                        focus.append((p @ np.array([k * x, k * y, k * z, 1.0]))[:3])
+        elif shot in {"tip", "portrait"}:
+            for x in (-0.78, 0.78):
+                for y in (1.35, 3.48):
+                    focus.append((p @ np.array([x, y, 0.0, 1.0]))[:3])
 
     def mira(p, **kw):
+        if speaker == "mira":
+            kw["speech"] = speech
+            s.speaking_actor = "mira"
+        if motion:
+            kw["acting"] = performance()
+            kw["contact_motion"] = contacts
+            targets(p)
         actor(s, p, t, blink=blink, **kw)
 
     def pip(p, **kw):
+        if speaker == "pip":
+            kw["speech"] = speech
+            s.speaking_actor = "pip"
+        if motion:
+            kw["acting"] = performance(0.8)
+            kw["contact_motion"] = contacts
+            targets(p, small=True)
         actor(s, p, t, pip=True, blink=max(0, 1 - abs((t + 0.96) % 2.55 - 1.27) / 0.078), **kw)
 
     if shot in ("tip", "run", "portrait", "shop", "town", "receipt"):
@@ -60,8 +138,13 @@ def stage(shot, u, t, duration):
             if u > 0.36:
                 sparkle(s, tr(0, 1.68, 1.17, k=0.342), u - 0.36, 15)
         elif shot == "run":
-            x = -2.15 + 3.95 * u
-            mira(tr(x, 0.068, 5.25, ry=1.0), walk=0.91, turn=-0.21, carry=True)
+            if motion:
+                gait = Gait(3.95, duration).sample(u * duration)
+                x = -2.15 + gait.travel
+                mira(tr(x, 0.0, 5.25 - gait.lateral, ry=pi / 2), gait=gait, turn=-0.21, carry=True)
+            else:
+                x = -2.15 + 3.95 * u
+                mira(tr(x, 0.068, 5.25, ry=1.0), walk=0.91, turn=-0.21, carry=True)
             s.cam((x + 2.74 - 1.84 * v, 1.48 + 0.55 * u, 11.3), (x + 0.19, 1.65, 5.26), 52)
         elif shot == "portrait":
             mira(tr(0, 0, 0.59), turn=-0.25 + 0.31 * u, mood="huh")
@@ -84,14 +167,29 @@ def stage(shot, u, t, duration):
         door(s, a)
         taps = sum(exp(-(((u - i) * 24) ** 2)) for i in (0.472, 0.794))
         pizza(s, tr(0.73, 0.114, 1.341, ry=0.23))
-        mira(
-            tr(-0.5, 0.018, 1.49 - 0.15 * taps, ry=pi - 1.077),
-            turn=0.48,
-            mood="huh",
-            tap=0.24 + taps * 0.45,
-        )
+        if contacts:
+            q = knock_weight(u)
+            # Hand centre stays one fist radius in front of the door panel;
+            # align its forward surface to the wood. Face toward the door.
+            mira(
+                tr(-0.30, 0.018, 1.10, ry=pi - 0.22),
+                turn=0.25,
+                mood="huh",
+                grips={1: (a, Grip((-0.85, 1.81, 0.46), q))},
+            )
+        else:
+            mira(
+                tr(-0.5, 0.018, 1.49 - 0.15 * taps, ry=pi - 1.077),
+                turn=0.48,
+                mood="huh",
+                tap=0.24 + taps * 0.45,
+            )
         # Camera looks past the door edge to her raised hand.
-        s.cam((4.89 - 0.15 * taps, 2.133, 2.52 - 0.29 * v), (-0.13, 2.04, 0.727), 49)
+        if contacts:
+            focus.append((-0.85, 1.81, 0.46))
+            s.cam((-5.7 + 0.3 * v, 2.25, 3.4), (-0.55, 1.8, 0.72), 49)
+        else:
+            s.cam((4.89 - 0.15 * taps, 2.133, 2.52 - 0.29 * v), (-0.13, 2.04, 0.727), 49)
     elif shot == "build":
         house(s, a, u)
         pizza(s, tr(0.73, 0.288, 1.36, ry=0.23))
@@ -140,9 +238,37 @@ def stage(shot, u, t, duration):
         pip(tr(0, 0.157, 0.41), wave=0.47, mood="joy")
         key(s, tr(0.984, 1.657, 1.44, ry=u * 2 - 0.93, k=1.06))
         s.cam((0.73, 1.74, 5.121 - v), (0.4, 1.714, 0.91), 54)
+    elif shot == "exchange":
+        # A portable two-character prop handoff, no teleport or ownership gap.
+        # Independent grip envelopes overlap while the object stops moving.
+        travel, donor, receiver = transfer_progress(u)
+        prop = tr(-0.35 + 0.70 * travel, 1.53, 0.43, ry=0.10 * sin(pi * travel))
+        mira(
+            tr(-1.0, 0, 0, ry=0.14),
+            mood="smile",
+            turn=0.37,
+            grips={1: (prop, Grip((-0.18, -0.18, 0.0), donor))},
+        )
+        pip(
+            tr(0.95, 0, 0, ry=-0.14),
+            mood="joy",
+            turn=-0.35,
+            grips={-1: (prop, Grip((0.18, -0.15, 0.0), receiver))},
+        )
+        s.box(prop, 0, 0, 0, 0.56, 0.26, 0.40, "d14d40", r=0.05)
+        s.box(prop, 0, 0.13, 0, 0.58, 0.07, 0.42, GOLD)
+        s.box(prop, 0, 0.18, 0, 0.10, 0.04, 0.43, MILK)
+        s.box(prop, 0, 0.19, 0, 0.57, 0.035, 0.10, MILK)
+        focus.append(tuple(prop[:3, 3]))
+        s.cam((0.80 - 1.30 * v, 2.22, 8.2 - 0.40 * v), (0, 1.6, 0), 49)
     elif shot == "window":
         house(s, a, blink=(u * 6 % 2) < 0.8)
         s.cam((3.916 - 1.01 * v, 2.52, 6.9 - 0.614 * v), (2.71, 2.178, 0.02), 48)
     else:
         raise ValueError(shot)
+    if motion and focus:
+        eye, look, fov = s.camera
+        eye, factor = fit_camera(eye, look, fov, focus)
+        s.cam(eye, look, fov)
+        s.motion_audit = {"fit": factor, "projected": project_points(eye, look, fov, focus).tolist()}
     return s

@@ -1,8 +1,10 @@
 """Original, articulated characters and foreground props for Lantern Lane."""
 
-from math import atan2, cos, hypot, pi, sin
+from math import atan2, cos, hypot, pi, sin, sqrt
 
 from .engine import tr
+from .interaction import Grip, world_grip
+from .motion import segment_matrix, solve_limb
 
 NAVY = "232042"
 RED = "fb4249"
@@ -84,25 +86,82 @@ def key(s, p):
 
 
 def actor(
-    s, p, t, *, pip=False, mood="smile", walk=0, carry=False, turn=0, nod=0, wave=0, tap=0, blink=0
+    s,
+    p,
+    t,
+    *,
+    pip=False,
+    mood="smile",
+    walk=0,
+    carry=False,
+    turn=0,
+    nod=0,
+    wave=0,
+    tap=0,
+    blink=0,
+    gait=None,
+    acting=None,
+    grips=None,
+    contact_motion=False,
+    speech=None,
 ):
     b = s.box
     if pip:
         p = p @ tr(k=0.82)
     walk_angle = sin(t * 10) * walk
     bob = 0.047 * walk * (1.0 - cos(t * 20)) + 0.012 * sin(t * 3.5)
-    p = p @ tr(y=bob, rz=-0.044 * walk_angle)
+    base = p
+    p = p @ tr(
+        y=bob if gait is None else gait.pelvis_drop,
+        rz=-0.044 * walk_angle if gait is None else gait.chest_roll,
+    )
+    if acting is not None:
+        p = p @ tr(y=acting.breath, rx=acting.chest)
+        turn += acting.head_turn
+        nod += acting.head_nod
+        blink = max(blink, acting.blink)
     skin = "ed975e" if pip else "ffb47f"
     jacket = "349dff" if pip else "ed3344"
     trim = "6beae7" if pip else "ffaf35"
-    for side in (-1, 1):
-        leg = p @ tr(0.245 * side, 0.96, 0, rx=side * 0.67 * walk_angle)
-        b(leg, 0, -0.376, 0, 0.46, 0.78, 0.52, "313264" if not pip else "283059", r=0.06)
-        b(leg, 0, -0.76, 0.077, 0.486, 0.262, 0.703, jacket, r=0.07)
-        b(leg, 0, -0.89, 0.08, 0.50, 0.124, 0.725, MILK, r=0.036)
-        for i in range(2):
-            b(leg, 0, -0.68, 0.297 + i * 0.066, 0.26, 0.041, 0.049, MILK)
+    if gait is not None:
+        # The foot is placed in the unbobbed root frame; pelvis affects only
+        # the upper body. The solved joints keep both links at fixed lengths.
+        for side, foot in zip((-1, 1), gait.feet, strict=True):
+            hip = (0.245 * side, 0.96 + gait.pelvis_drop, 0.0)
+            target = foot.local
+            result = solve_limb(hip, target, 0.445, 0.445, (0, 0, 1))
+            if foot.planted:
+                if not hasattr(s, "motion_contacts"):
+                    s.motion_contacts = []
+                s.motion_contacts.append(result.error)
+            for a, c, width in [(hip, result.joint, 0.43), (result.joint, result.end, 0.39)]:
+                length = sqrt(sum((i - j) ** 2 for i, j in zip(a, c, strict=True)))
+                b(
+                    base @ segment_matrix(a, c),
+                    0,
+                    0,
+                    0,
+                    width,
+                    length + 0.025,
+                    0.48,
+                    "283059" if pip else "313264",
+                    r=0.055,
+                )
+            # Contact foot yaw is rooted in the path, not the swinging knee.
+            foot_p = base @ tr(*result.end)
+            b(foot_p, 0, -0.035, 0.075, 0.486, 0.235, 0.703, jacket, r=0.07)
+            b(foot_p, 0, -0.103, 0.08, 0.50, 0.114, 0.725, MILK, r=0.036)
+    else:
+        for side in (-1, 1):
+            leg = p @ tr(0.245 * side, 0.96, 0, rx=side * 0.67 * walk_angle)
+            b(leg, 0, -0.376, 0, 0.46, 0.78, 0.52, "313264" if not pip else "283059", r=0.06)
+            b(leg, 0, -0.76, 0.077, 0.486, 0.262, 0.703, jacket, r=0.07)
+            b(leg, 0, -0.89, 0.08, 0.50, 0.124, 0.725, MILK, r=0.036)
+            for i in range(2):
+                b(leg, 0, -0.68, 0.297 + i * 0.066, 0.26, 0.041, 0.049, MILK)
     p = p @ tr(ry=0.082 * walk_angle, rx=0.11 * walk)
+    if gait is not None:
+        walk_angle = gait.arm_swing
     # Boxy bomber, long cuffs and contrasting knit details.
     b(p, 0, 1.407, 0, 1.02, 1.04, 0.64, jacket, r=0.09)
     b(p, 0, 1, 0, 1.05, 0.15, 0.677, trim)
@@ -112,22 +171,55 @@ def actor(
         b(p, 0, 1.45, -0.47, 1.08, 1.02, 0.5, "bb2238", r=0.076)
         b(p, 0, 1.53, -0.739, 0.67, 0.48, 0.064, GOLD)
         b(p, 0, 1.53, -0.783, 0.28, 0.28, 0.04, RED, rz=0.785)
+    # The grip anchors live on the actual prop; both arm solves and the
+    # drawn geometry use the same transform (also when the torso bobs).
+    carried = p @ tr(0, 1.62, 0.72, rx=0.049 + 0.035 * walk_angle)
+    if contact_motion and carry:
+        grips = {side: (carried, Grip((side * 0.54, -0.235, -0.04))) for side in (-1, 1)}
     for i in [-1, 1]:
         b(p, 0.137 * i, 1.687, 0.367, 0.045, 0.36, 0.044, MILK, rz=0.12 * i)
         b(p, 0.153 * i, 1.49, 0.371, 0.063, 0.084, 0.056, NAVY)
-        arm = p @ tr(0.70 * i, 1.73, 0, rx=-0.43 * walk_angle * i, rz=i * 0.07)
-        if carry:
-            arm = p @ tr(0.674 * i, 1.655, 0, rx=-1.155, ry=-i * 0.18)
-        if wave and i == 1:
-            arm = p @ tr(0.62, 1.68, 0, rx=-0.43, rz=wave * (2.37 + 0.29 * sin(t * 14)))
-        if tap and i == 1:
-            arm = p @ tr(0.648, 1.73, 0, rx=-1.23 - tap * 0.78, ry=-0.15)
-        b(arm, 0, -0.216, 0, 0.413, 0.72, 0.534, jacket, r=0.09)
-        b(arm, 0, -0.5, 0, 0.418, 0.12, 0.546, trim)
-        b(arm, 0, -0.755, 0, 0.383, 0.382, 0.404, skin, r=0.081)
-        b(arm, -i * 0.158, -0.69, 0.109, 0.128, 0.191, 0.176, skin)
+        if acting is not None or gait is not None or grips:
+            # A target-based arm library replaces single-piece limb swings.
+            shoulder = (0.70 * i, 1.73, 0.0)
+            hand = (0.78 * i, 0.89, 0.22 * i * walk_angle)
+            if carry:
+                hand = (0.60 * i, 1.56, 0.76)
+            elif wave and i == 1:
+                q = max(wave, acting.hand if acting else 0)
+                hand = (0.78 + 0.18 * q, 1.13 + 1.15 * q, 0.19 + 0.09 * sin(t * 14) * q)
+            elif tap and i == 1:
+                q = min(1, tap + (acting.hand if acting else 0) * 0.25)
+                hand = (0.70, 1.52 + 0.28 * q, 0.52 + 0.28 * q)
+            if grips and i in grips:
+                prop, grip = grips[i]
+                solved, error = world_grip(p, prop, grip, hand, shoulder, i)
+                if grip.weight >= 0.999999:
+                    if not hasattr(s, "grip_contacts"):
+                        s.grip_contacts = []
+                    s.grip_contacts.append(error)
+            else:
+                solved = solve_limb(shoulder, hand, 0.43, 0.43, (i, 0, -0.1))
+            for a, c, width in [(shoulder, solved.joint, 0.40), (solved.joint, solved.end, 0.35)]:
+                length = sqrt(sum((j - k) ** 2 for j, k in zip(a, c, strict=True)))
+                b(p @ segment_matrix(a, c), 0, 0, 0, width, length + 0.028, 0.46, jacket, r=0.065)
+            hand_p = p @ tr(*solved.end)
+            b(hand_p, 0, 0, 0, 0.31, 0.29, 0.34, skin, r=0.06)
+            b(hand_p, -i * 0.12, 0.025, 0.06, 0.12, 0.15, 0.14, skin, r=0.03)
+        else:
+            arm = p @ tr(0.70 * i, 1.73, 0, rx=-0.43 * walk_angle * i, rz=i * 0.07)
+            if carry:
+                arm = p @ tr(0.674 * i, 1.655, 0, rx=-1.155, ry=-i * 0.18)
+            if wave and i == 1:
+                arm = p @ tr(0.62, 1.68, 0, rx=-0.43, rz=wave * (2.37 + 0.29 * sin(t * 14)))
+            if tap and i == 1:
+                arm = p @ tr(0.648, 1.73, 0, rx=-1.23 - tap * 0.78, ry=-0.15)
+            b(arm, 0, -0.216, 0, 0.413, 0.72, 0.534, jacket, r=0.09)
+            b(arm, 0, -0.5, 0, 0.418, 0.12, 0.546, trim)
+            b(arm, 0, -0.755, 0, 0.383, 0.382, 0.404, skin, r=0.081)
+            b(arm, -i * 0.158, -0.69, 0.109, 0.128, 0.191, 0.176, skin)
     if carry:
-        pizza(s, p @ tr(0, 1.69, 0.84, rx=0.049 + 0.035 * walk_angle))
+        pizza(s, carried if contact_motion else p @ tr(0, 1.69, 0.84, rx=0.049 + 0.035 * walk_angle))
     # Offset pivot at the neck. Faces look along local +Z.
     head = (
         p
@@ -179,7 +271,7 @@ def actor(
         b(head, 0, 0.035, -0.696, 0.62, 0.74, 0.676, HAIR, rx=0.36)
     surprise = mood == "wow"
     for i in (-1, 1):
-        x = i * 0.293
+        x = i * 0.293 + (0.02 * acting.gaze if acting is not None else 0)
         z = 0.563
         h = (0.217 if surprise else 0.173) * (1 - 0.94 * blink)
         b(head, x, 0.000, z, 0.122, h, 0.04, "281934", r=0.038)
@@ -189,7 +281,10 @@ def actor(
         b(
             head,
             x,
-            0.188 + (0.047 if surprise else 0) + (0.047 * i if mood == "huh" else 0),
+            0.188
+            + (0.047 if surprise else 0)
+            + (0.047 * i if mood == "huh" else 0)
+            + (acting.eyebrow if acting is not None else 0),
             z,
             0.209,
             0.047,
@@ -200,7 +295,18 @@ def actor(
         b(head, i * 0.392, -0.164, 0.557, 0.169, 0.064, 0.021, "ff776f")
         for j in (0, 1):
             b(head, i * (0.34 + j * 0.058), -0.155, 0.575, 0.017, 0.039, 0.014, "ffd2a0", rz=-0.26)
-    if mood == "smile":
+    if speech is not None:
+        # Shape geometry independently from the emotional brow and eyes.
+        w, h = speech.width, speech.opening
+        y = -0.215 - max(0.0, h - 0.04) * 0.18
+        b(head, 0, y, 0.575, w, h, 0.04, HAIR, r=min(h * 0.35, 0.04))
+        if h > 0.045 and speech.teeth > 0.02:
+            teeth_h = min(0.05, h * 0.38) * speech.teeth
+            b(head, 0, y + h / 2 - teeth_h / 2, 0.604, w * 0.78, teeth_h, 0.016, MILK)
+        if h > 0.05 and speech.tongue > 0.02:
+            tongue_h = min(0.046, h * 0.35) * speech.tongue
+            b(head, 0, y - h / 2 + tongue_h / 2, 0.604, w * 0.56, tongue_h, 0.016, "ff6b68")
+    elif mood == "smile":
         segment(s, head, -0.135, -0.183, -0.063, -0.24, 0.575, 0.04, HAIR)
         segment(s, head, 0.135, -0.183, 0.063, -0.24, 0.575, 0.04, HAIR)
         b(head, 0, -0.24, 0.575, 0.137, 0.04, 0.03, HAIR)
@@ -209,4 +315,13 @@ def actor(
         b(head, 0, -0.17, 0.604, 0.254, 0.061, 0.018, MILK)
         b(head, 0, -0.287, 0.604, 0.172, 0.04, 0.018, "ff6b68")
     else:
-        b(head, 0, -0.228, 0.57, 0.147, 0.154 if surprise else 0.036, 0.04, HAIR)
+        b(
+            head,
+            0,
+            -0.228,
+            0.57,
+            0.147,
+            (0.154 if surprise else 0.036) + (acting.mouth if acting is not None else 0),
+            0.04,
+            HAIR,
+        )

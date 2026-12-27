@@ -30,6 +30,7 @@ Shot = Literal[
     "shop",
     "key",
     "window",
+    "exchange",
 ]
 Style = Literal["lantern", "sunny", "neon"]
 
@@ -71,6 +72,7 @@ class Settings(Strict):
     fps: int = Field(30, ge=12, le=60)
     max_seconds: int = Field(55, ge=10, le=180)
     style: Style = "lantern"
+    animation_engine: Literal["classic", "motion_v1", "motion_v2"] = "classic"
     script_engine: Literal["editor", "ollama"] = "editor"
     model: str = "qwen3:4b"
     seeds: Path = Path("stories")
@@ -101,6 +103,22 @@ class Beat(Strict):
     shot: Shot
     line: str = Field(min_length=2, max_length=150)
     tail: float = Field(default=0.12, ge=0, le=1.6)
+    # Editorial acting choices remain optional for existing scripts.
+    motion_action: Literal["idle", "react", "reach", "wave", "crouch"] | None = None
+    motion_intensity: float = Field(1.0, ge=0, le=1.2)
+    speaker: Literal["narrator", "mira", "pip"] = "narrator"
+
+    @model_validator(mode="after")
+    def visible_speaker(self):
+        visible = {
+            "tip": {"mira"},
+            "portrait": {"mira"},
+            "siblings": {"mira", "pip"},
+            "exchange": {"mira", "pip"},
+        }
+        if self.speaker != "narrator" and self.speaker not in visible.get(self.shot, set()):
+            raise ValueError("Dialogue requires a shot with the named speaker visible")
+        return self
 
 
 class Story(Strict):
@@ -134,8 +152,35 @@ class Word(Strict):
     end: float
 
 
+class Phone(Strict):
+    phone: str = Field(pattern=r"^[A-Z0-9<>]+$")
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def interval(self):
+        if self.end <= self.start:
+            raise ValueError("Phone must have positive duration")
+        return self
+
+
 class Scene(Beat):
     start: float
     end: float
     words: list[Word]
     direction: str
+    phones: list[Phone] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def dialogue_timing(self):
+        if self.speaker == "narrator":
+            if self.phones:
+                raise ValueError("Narration must not drive character mouth poses")
+        elif not self.phones:
+            raise ValueError("Dialogue needs acoustic phone alignment")
+        last = self.start
+        for cue in self.phones:
+            if cue.start < last - 1e-5 or cue.end > self.end + 1e-5:
+                raise ValueError("Phone timing overlaps or exceeds its dialogue scene")
+            last = cue.end
+        return self

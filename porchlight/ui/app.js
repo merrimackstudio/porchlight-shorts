@@ -103,6 +103,14 @@ function display(row) {
     const testList=Object.entries(q.checks);
     checks.append(item("strong",testList.filter(([,v])=>v).length+" / "+testList.length+" technical checks passed",q.passed?"pass":""));
     checks.append(item("div",q.lufs+" LUFS  ·  "+q.true_peak+" dBTP  ·  "+q.hook_seconds.toFixed(2)+" s hook","time"));
+    if(q.motion_audit) {
+      const m=q.motion_audit;
+      checks.append(item("strong","Motion engine: grounded acting","pass"));
+      checks.append(item("div",m.sampled_frames+" frames · "+m.projected_points+" projected focus points · "+m.unsafe_frames+" unsafe frames","time"));
+      checks.append(item("div",m.stance_samples+" planted stance samples · max error "+(1000*m.max_contact_error_m).toFixed(2)+" mm","time"));
+      if (m.grip_samples !== undefined) checks.append(item("div",m.grip_samples+" locked grip samples · max error "+(1000*m.max_grip_error_m).toFixed(2)+" mm","time"));
+      checks.append(item("p","Projected focus and mathematical contact checks; review actual acting and mobile player overlays."));
+    }
     for(const [test,ok] of testList)if(!ok)checks.append(item("p","Review "+test));
   }
   if(row.status==="failed") {
@@ -115,7 +123,7 @@ function display(row) {
     b.disabled=!ready;
     b.append(item("span",sc.start===undefined?"#"+(i+1):sc.start.toFixed(1)+"s","stamp"));
     const detail=item("span",sc.line);
-    detail.append(item("small",sc.direction||sc.shot));
+    detail.append(item("small",(sc.direction||sc.shot)+(sc.motion_action?" · Acting: "+sc.motion_action+" ×"+sc.motion_intensity:"")));
     b.append(detail);
     b.onclick=()=>{el("video").currentTime=sc.start;el("video").play();};
     return b;
