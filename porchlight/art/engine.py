@@ -47,6 +47,7 @@ def tr(x=0, y=0, z=0, rx=0, ry=0, rz=0, k=1):
 class Stage:
     def __init__(self):
         self.objects = []
+        self.meshes = {}
         self.camera = ((0.0, 2.0, 8.0), (0.0, 2.0, 0.0), 48)
 
     def box(self, parent, x, y, z, w, h, d, paint, rx=0, ry=0, rz=0, glow=0, r=0.05):
@@ -56,6 +57,13 @@ class Stage:
         self.objects.append(
             (*model[:3].flat, w, h, d, min(r, min(w, h, d) * 0.35), *color(paint), glow)
         )
+
+    def mesh(self, name, vertices, pose, paint, glow=0):
+        # Native triangles use the existing instanced shading layout with
+        # unit scale and zero bevel; one reusable buffer per geometry.
+        if name not in self.meshes:
+            self.meshes[name] = (vertices, [])
+        self.meshes[name][1].append((*pose[:3].flat, 2.0, 2.0, 2.0, 0.0, *color(paint), glow))
 
     def cam(self, eye, look, fov=48):
         self.camera = eye, look, fov
@@ -167,7 +175,6 @@ void main(){
   rgb+=.047*bloom;
   rgb=(rgb-.34)*1.10+.34;
   rgb*=1.-.25*dot(uv-.5,uv-.5);
-  rgb+=(hash(gl_FragCoord.xy)-.5)*.009;
   col=vec4(rgb,1.);
 }"""
 PALETTES = {
@@ -201,6 +208,7 @@ class Renderer:
             )
             for pr in (self.main, self.shadow)
         ]
+        self.mesh_cache = {}
         self.rect = g.vertex_array(self.grade, [])
         self.sun = g.depth_texture((1536, 1536))
         self.sun.repeat_x = self.sun.repeat_y = False
@@ -222,21 +230,47 @@ class Renderer:
         self.main["mist"] = tuple(mist)
         self.main["key"] = tuple(key)
 
+    def draw_meshes(self, stage, pass_index):
+        for name, (vertices, instances) in stage.meshes.items():
+            if name not in self.mesh_cache:
+                v = self.g.buffer(vertices)
+                buf = self.g.buffer(reserve=20000 * 20 * 4, dynamic=True)
+                va = [
+                    self.g.vertex_array(
+                        pr,
+                        [
+                            (v, "3f 3f 3f", "corner", "edge", "normal"),
+                            (buf, "4f 4f 4f 4f 4f /i", "a", "b", "c", "dim", "paint"),
+                        ],
+                        skip_errors=True,
+                    )
+                    for pr in (self.main, self.shadow)
+                ]
+                self.mesh_cache[name] = (v, buf, va)
+            _, buf, va = self.mesh_cache[name]
+            buf.write(np.asarray(instances, "f"))
+            va[pass_index].render(instances=len(instances))
+
     def render(self, stage):
         eye, target, fov = stage.camera
         vp = proj(fov, self.wh[0] / self.wh[1]) @ view(eye, target)
-        self.inst.write(np.asarray(stage.objects, "f"))
+        if stage.objects:
+            self.inst.write(np.asarray(stage.objects, "f"))
         self.g.enable(gl.DEPTH_TEST)
         self.sh_fb.use()
         self.sh_fb.clear(depth=1.0)
         self.shadow["vp"].write(self.light.T.astype("f").tobytes())
-        self.arrays[1].render(instances=len(stage.objects))
+        if stage.objects:
+            self.arrays[1].render(instances=len(stage.objects))
+        self.draw_meshes(stage, 1)
         self.fb.use()
         self.fb.clear()
         self.sun.use(0)
         self.main["vp"].write(vp.T.astype("f").tobytes())
         self.main["eye"] = tuple(eye)
-        self.arrays[0].render(instances=len(stage.objects))
+        if stage.objects:
+            self.arrays[0].render(instances=len(stage.objects))
+        self.draw_meshes(stage, 0)
         self.g.disable(gl.DEPTH_TEST)
         self.tex.build_mipmaps(max_level=3)
         self.tex.use(1)
