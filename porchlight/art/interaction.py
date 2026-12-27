@@ -95,7 +95,15 @@ def contact_cues(shot: str, start: float, duration: float) -> tuple[SoundCue, ..
         return tuple(
             SoundCue(start + window.contact * duration, "tap", 0.20, 0.24) for window in KNOCKS
         )
-    if shot == "exchange":
+    if shot == "fair_arrival":
+        return tuple(
+            SoundCue(start + step.end, "tap", level, 0.15)
+            for distance, level in ((2.08, 0.025), (1.47, 0.037))
+            for step in Gait(distance, duration).steps()
+        )
+    if shot == "ring_rescue":
+        return (SoundCue(start + 0.46 * duration, "lock", 0.025, 0.12),)
+    if shot in {"exchange", "ring_return"}:
         return (SoundCue(start + 0.50 * duration, "air", 0.025, 0.14),)
     return ()
 

@@ -8,6 +8,7 @@ import numpy as np
 
 from .cast import GOLD, MILK, MINT, actor, bike, key, pizza
 from .engine import Stage, tr
+from .fair import FAIR_SHOTS, fair_stage
 from .interaction import Grip, knock_weight, transfer_progress
 from .motion import Gait, act, fit_camera, project_points
 from .town import door, ease, house, pop, shop, street
@@ -47,6 +48,10 @@ def stage(
     speaker="narrator",
     speech=None,
 ):
+    if animation_engine not in ("classic", "motion_v1", "motion_v2"):
+        raise ValueError("Unknown animation engine")
+    if shot in FAIR_SHOTS:
+        return fair_stage(shot, u, t, duration, speaker, speech)
     s = Stage()
     street(s, t)
     a = tr()
@@ -54,8 +59,6 @@ def stage(
     blink = max(0, 1 - abs((t + 0.31) % 2.54 - 1.27) / 0.084)
     motion = animation_engine in ("motion_v1", "motion_v2")
     contacts = animation_engine == "motion_v2"
-    if animation_engine not in ("classic", "motion_v1", "motion_v2"):
-        raise ValueError("Unknown animation engine")
     focus = []
     action = {
         "tip": "react",

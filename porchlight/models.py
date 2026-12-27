@@ -31,6 +31,14 @@ Shot = Literal[
     "key",
     "window",
     "exchange",
+    "mailbox_open",
+    "ring_reveal",
+    "fair_arrival",
+    "ring_roll",
+    "ring_rescue",
+    "ring_return",
+    "proposal",
+    "mailbox_empty",
 ]
 Style = Literal["lantern", "sunny", "neon"]
 
@@ -106,7 +114,7 @@ class Beat(Strict):
     # Editorial acting choices remain optional for existing scripts.
     motion_action: Literal["idle", "react", "reach", "wave", "crouch"] | None = None
     motion_intensity: float = Field(1.0, ge=0, le=1.2)
-    speaker: Literal["narrator", "mira", "pip"] = "narrator"
+    speaker: Literal["narrator", "mira", "pip", "nova", "father", "mother"] = "narrator"
 
     @model_validator(mode="after")
     def visible_speaker(self):
@@ -115,6 +123,11 @@ class Beat(Strict):
             "portrait": {"mira"},
             "siblings": {"mira", "pip"},
             "exchange": {"mira", "pip"},
+            "mailbox_open": {"nova"},
+            "fair_arrival": {"nova", "father"},
+            "ring_rescue": {"nova"},
+            "ring_return": {"nova", "father"},
+            "proposal": {"father", "mother"},
         }
         if self.speaker != "narrator" and self.speaker not in visible.get(self.shot, set()):
             raise ValueError("Dialogue requires a shot with the named speaker visible")

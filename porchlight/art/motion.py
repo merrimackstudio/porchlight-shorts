@@ -299,3 +299,16 @@ def fit_camera(eye, look, fov, points, safe=(0.08, 0.24, 0.84, 0.92)):
         else:
             lo = mid
     return tuple(look + direction * hi), hi
+
+
+def planted_crouch(amount: float, shift: float = 0.0) -> GaitPose:
+    """Lower the pelvis relative to two stationary ankle anchors.
+
+    Returns the existing locomotion pose contract so the same limb solve
+    handles standing, lowering and rising on any uniform-scale cast rig.
+    Shift is lateral and must be included by the caller in the root origin.
+    """
+    if not np.isfinite([amount, shift]).all() or not 0 <= amount <= 1 or abs(shift) > 0.12:
+        raise ValueError("Invalid crouch controls")
+    f = tuple(Foot((0.245 * i - shift, 0.16, 0.0), (0.245 * i, 0.16, 0.0), True) for i in (-1, 1))
+    return GaitPose(0, shift, -0.12 - 0.50 * amount, f, 0, 0, 0)

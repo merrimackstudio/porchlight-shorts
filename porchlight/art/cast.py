@@ -5,6 +5,7 @@ from math import atan2, cos, hypot, pi, sin, sqrt
 from .engine import tr
 from .interaction import Grip, world_grip
 from .motion import segment_matrix, solve_limb
+from .rigs import rig_profile
 
 NAVY = "232042"
 RED = "fb4249"
@@ -104,10 +105,13 @@ def actor(
     grips=None,
     contact_motion=False,
     speech=None,
+    rig=None,
 ):
     b = s.box
-    if pip:
-        p = p @ tr(k=0.82)
+    profile = rig_profile(rig, pip)
+    pip = profile.key == "pip"
+    courier = profile.style == "courier"
+    p = p @ tr(k=profile.scale)
     walk_angle = sin(t * 10) * walk
     bob = 0.047 * walk * (1.0 - cos(t * 20)) + 0.012 * sin(t * 3.5)
     base = p
@@ -120,9 +124,10 @@ def actor(
         turn += acting.head_turn
         nod += acting.head_nod
         blink = max(blink, acting.blink)
-    skin = "ed975e" if pip else "ffb47f"
-    jacket = "349dff" if pip else "ed3344"
-    trim = "6beae7" if pip else "ffaf35"
+    skin = profile.skin
+    jacket = profile.jacket
+    trim = profile.trim
+    hair = profile.hair
     if gait is not None:
         # The foot is placed in the unbobbed root frame; pelvis affects only
         # the upper body. The solved joints keep both links at fixed lengths.
@@ -144,18 +149,18 @@ def actor(
                     width,
                     length + 0.025,
                     0.48,
-                    "283059" if pip else "313264",
+                    profile.pants,
                     r=0.055,
                 )
             # Contact foot yaw is rooted in the path, not the swinging knee.
             foot_p = base @ tr(*result.end)
-            b(foot_p, 0, -0.035, 0.075, 0.486, 0.235, 0.703, jacket, r=0.07)
+            b(foot_p, 0, -0.035, 0.075, 0.486, 0.235, 0.703, profile.shoe, r=0.07)
             b(foot_p, 0, -0.103, 0.08, 0.50, 0.114, 0.725, MILK, r=0.036)
     else:
         for side in (-1, 1):
             leg = p @ tr(0.245 * side, 0.96, 0, rx=side * 0.67 * walk_angle)
-            b(leg, 0, -0.376, 0, 0.46, 0.78, 0.52, "313264" if not pip else "283059", r=0.06)
-            b(leg, 0, -0.76, 0.077, 0.486, 0.262, 0.703, jacket, r=0.07)
+            b(leg, 0, -0.376, 0, 0.46, 0.78, 0.52, profile.pants, r=0.06)
+            b(leg, 0, -0.76, 0.077, 0.486, 0.262, 0.703, profile.shoe, r=0.07)
             b(leg, 0, -0.89, 0.08, 0.50, 0.124, 0.725, MILK, r=0.036)
             for i in range(2):
                 b(leg, 0, -0.68, 0.297 + i * 0.066, 0.26, 0.041, 0.049, MILK)
@@ -166,11 +171,16 @@ def actor(
     b(p, 0, 1.407, 0, 1.02, 1.04, 0.64, jacket, r=0.09)
     b(p, 0, 1, 0, 1.05, 0.15, 0.677, trim)
     b(p, 0, 1.45, 0.331, 0.046, 0.81, 0.035, MILK)
-    b(p, 0, 1.88, -0.06, 1.115, 0.244, 0.846, trim if pip else "c32137", r=0.08)
-    if not pip:
+    b(p, 0, 1.88, -0.06, 1.115, 0.244, 0.846, "c32137" if courier else trim, r=0.08)
+    if courier:
         b(p, 0, 1.45, -0.47, 1.08, 1.02, 0.5, "bb2238", r=0.076)
         b(p, 0, 1.53, -0.739, 0.67, 0.48, 0.064, GOLD)
         b(p, 0, 1.53, -0.783, 0.28, 0.28, 0.04, RED, rz=0.785)
+    if profile.style in ("swept", "bun"):
+        b(p, 0, 1.60, 0.345, 0.60, 0.58, 0.045, trim, r=0.022)
+        b(p, 0, 1.56, 0.385, 0.08, 0.50, 0.024, jacket, rz=0.05)
+    if profile.style == "braids":
+        b(p, 0, 1.50, 0.35, 0.48, 0.28, 0.050, trim, r=0.04)
     # The grip anchors live on the actual prop; both arm solves and the
     # drawn geometry use the same transform (also when the torso bobs).
     carried = p @ tr(0, 1.62, 0.72, rx=0.049 + 0.035 * walk_angle)
@@ -234,11 +244,11 @@ def actor(
         @ tr(y=0.474)
     )
     b(head, 0, 0, 0, 1.34, 1.2, 1.106, skin, r=0.14)
-    b(head, 0, 0.31, -0.279, 1.47, 0.81, 0.807, HAIR, r=0.12)
+    b(head, 0, 0.31, -0.279, 1.47, 0.81, 0.807, hair, r=0.12)
     for i in (-1, 1):
         b(head, i * 0.665, -0.038, 0.009, 0.199, 0.345, 0.24, skin)
-        b(head, i * 0.652, 0.21, 0.212, 0.157, 0.503, 0.431, HAIR, rx=-0.11)
-        if not pip:
+        b(head, i * 0.652, 0.21, 0.212, 0.157, 0.503, 0.431, hair, rx=-0.11)
+        if courier:
             b(head, i * 0.717, -0.208, 0.119, 0.107, 0.143, 0.127, GOLD)
             b(head, i * 0.578, -0.34, -0.41, 0.349, 0.94, 0.474, HAIR, rx=0.13, rz=0.19 * i)
     if pip:
@@ -258,7 +268,7 @@ def actor(
         b(head, 0, 0.723, 0.016, 1.346, 0.334, 0.914, HAIR, rz=0.064)
         b(head, 0.211, 0.888, 0.29, 0.444, 0.23, 0.413, BROWN, rz=0.33)
         b(head, 0.456, 0.384, 0.635, 0.09, 0.243, 0.057, trim, rz=0.22)
-    else:
+    elif courier:
         for j in range(3):
             b(head, -0.396 + 0.398 * j, 0.396 + 0.057 * j, 0.45, 0.48, 0.236, 0.304, HAIR, rz=0.19)
         b(head, 0, 0.589, -0.04, 1.511, 0.48, 1.327, jacket, r=0.122)
@@ -269,6 +279,49 @@ def actor(
         b(head, 0, 0.642, 0.636, 0.253, 0.253, 0.04, MILK, rz=pi / 4)
         b(head, 0, 0.642, 0.664, 0.13, 0.13, 0.03, GOLD, rz=pi / 4)
         b(head, 0, 0.035, -0.696, 0.62, 0.74, 0.676, HAIR, rx=0.36)
+    elif profile.style == "braids":
+        for i in (-1, 1):
+            for j in range(4):
+                b(
+                    head,
+                    i * (0.61 + 0.025 * j),
+                    0.38 - j * 0.25,
+                    -0.19,
+                    0.29,
+                    0.32,
+                    0.35,
+                    hair,
+                    rz=i * 0.10,
+                    r=0.06,
+                )
+            b(head, i * 0.70, -0.49, -0.16, 0.29, 0.09, 0.34, trim)
+        for j in range(5):
+            b(
+                head,
+                -0.53 + j * 0.26,
+                0.55 + sin(j * 1.25) * 0.06,
+                0.23,
+                0.32,
+                0.28,
+                0.57,
+                hair,
+                rz=-0.15,
+                r=0.07,
+            )
+    elif profile.style == "swept":
+        b(head, 0.0, 0.57, 0, 1.43, 0.31, 1.10, hair, r=0.12)
+        for j in range(4):
+            b(head, -0.48 + j * 0.27, 0.61 + j * 0.045, 0.40, 0.39, 0.25, 0.45, hair, rz=-0.11, r=0.07)
+        for i in (-1, 1):
+            b(head, i * 0.43, -0.36, 0.48, 0.16, 0.23, 0.10, hair, r=0.035, rz=i * 0.27)
+        b(head, 0, -0.43, 0.50, 0.56, 0.07, 0.09, hair, r=0.02)
+    elif profile.style == "bun":
+        b(head, 0, 0.57, 0, 1.43, 0.31, 1.11, hair, r=0.11)
+        b(head, 0, 0.81, -0.43, 0.63, 0.55, 0.63, hair, r=0.12)
+        b(head, 0, 0.65, -0.60, 0.67, 0.075, 0.62, trim)
+        for i in (-1, 1):
+            b(head, i * 0.53, 0.27, 0.18, 0.33, 0.46, 0.58, hair, rz=i * 0.28)
+            b(head, i * 0.70, -0.17, 0.10, 0.12, 0.15, 0.12, GOLD)
     surprise = mood == "wow"
     for i in (-1, 1):
         x = i * 0.293 + (0.02 * acting.gaze if acting is not None else 0)
@@ -289,7 +342,7 @@ def actor(
             0.209,
             0.047,
             0.044,
-            HAIR,
+            hair,
             rz=-0.115 * i if surprise else 0.101 * i,
         )
         b(head, i * 0.392, -0.164, 0.557, 0.169, 0.064, 0.021, "ff776f")
