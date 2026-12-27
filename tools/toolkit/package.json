@@ -1,0 +1,1 @@
+{"name":"porchlight-toolkit-physics","version":"1.0.0","private":true,"type":"module","scripts":{"test":"node physics-check.mjs"},"dependencies":{"three":"0.188.0","ammo.js":"0.0.10"}}
