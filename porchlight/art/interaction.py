@@ -85,7 +85,13 @@ class SoundCue:
 
 def contact_cues(shot: str, start: float, duration: float) -> tuple[SoundCue, ...]:
     """Absolute event time in seconds, consistent with the animation timeline."""
-    from .motion import Gait
+    from .motion import STORY_WALKS, Gait
+
+    if shot in STORY_WALKS:
+        return tuple(
+            SoundCue(start + step.end, "tap", 0.025, 0.15)
+            for step in Gait(STORY_WALKS[shot], duration).steps()
+        )
 
     if shot == "run":
         return tuple(
