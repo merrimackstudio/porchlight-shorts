@@ -11,7 +11,9 @@ from .engine import Stage, tr
 from .fair import FAIR_SHOTS, fair_stage
 from .interaction import Grip, knock_weight, transfer_progress
 from .motion import Gait, act, fit_camera, project_points
+from .neighborhood import NEIGHBORHOOD_SHOTS, neighborhood_stage
 from .town import door, ease, house, pop, shop, street
+from .vip_bus import VIP_SHOTS, vip_stage
 
 
 def sparkle(s, p, u, n=31):
@@ -50,6 +52,12 @@ def stage(
 ):
     if animation_engine not in ("classic", "motion_v1", "motion_v2"):
         raise ValueError("Unknown animation engine")
+    if shot in VIP_SHOTS:
+        return vip_stage(shot, u, t, duration, speaker, speech, motion_action, motion_intensity)
+    if shot in NEIGHBORHOOD_SHOTS:
+        return neighborhood_stage(
+            shot, u, t, duration, speaker, speech, motion_action, motion_intensity
+        )
     if shot in FAIR_SHOTS:
         return fair_stage(shot, u, t, duration, speaker, speech)
     s = Stage()
