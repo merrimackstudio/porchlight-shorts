@@ -4,7 +4,7 @@ from math import atan2, cos, hypot, pi, sin, sqrt
 
 from .engine import tr
 from .interaction import Grip, world_grip
-from .motion import segment_matrix, solve_limb
+from .motion import gesture_target, segment_matrix, solve_limb
 from .rigs import rig_profile
 
 NAVY = "232042"
@@ -106,6 +106,7 @@ def actor(
     contact_motion=False,
     speech=None,
     rig=None,
+    gesture=None,
 ):
     b = s.box
     profile = rig_profile(rig, pip)
@@ -201,6 +202,8 @@ def actor(
             elif tap and i == 1:
                 q = min(1, tap + (acting.hand if acting else 0) * 0.25)
                 hand = (0.70, 1.52 + 0.28 * q, 0.52 + 0.28 * q)
+            if gesture is not None and acting is not None and not carry:
+                hand = gesture_target(gesture, i, acting.hand, hand)
             if grips and i in grips:
                 prop, grip = grips[i]
                 solved, error = world_grip(p, prop, grip, hand, shoulder, i)
@@ -326,7 +329,8 @@ def actor(
     for i in (-1, 1):
         x = i * 0.293 + (0.02 * acting.gaze if acting is not None else 0)
         z = 0.563
-        h = (0.217 if surprise else 0.173) * (1 - 0.94 * blink)
+        aperture = 1 + (acting.eyelid if acting is not None else 0)
+        h = (0.217 if surprise else 0.173) * aperture * (1 - 0.94 * blink)
         b(head, x, 0.000, z, 0.122, h, 0.04, "281934", r=0.038)
         if blink < 0.48:
             b(head, x - 0.017, 0.041, z + 0.024, 0.045, 0.049, 0.015, "fff9db", glow=0.4)
@@ -343,7 +347,8 @@ def actor(
             0.047,
             0.044,
             hair,
-            rz=-0.115 * i if surprise else 0.101 * i,
+            rz=(-0.115 * i if surprise else 0.101 * i)
+            + (acting.brow_slant * i if acting is not None else 0),
         )
         b(head, i * 0.392, -0.164, 0.557, 0.169, 0.064, 0.021, "ff776f")
         for j in (0, 1):
@@ -359,6 +364,10 @@ def actor(
         if h > 0.05 and speech.tongue > 0.02:
             tongue_h = min(0.046, h * 0.35) * speech.tongue
             b(head, 0, y - h / 2 + tongue_h / 2, 0.604, w * 0.56, tongue_h, 0.016, "ff6b68")
+    elif mood == "worried":
+        segment(s, head, -0.13, -0.25, -0.06, -0.199, 0.575, 0.04, HAIR)
+        segment(s, head, 0.13, -0.25, 0.06, -0.199, 0.575, 0.04, HAIR)
+        b(head, 0, -0.199, 0.575, 0.13, 0.04, 0.03, HAIR)
     elif mood == "smile":
         segment(s, head, -0.135, -0.183, -0.063, -0.24, 0.575, 0.04, HAIR)
         segment(s, head, 0.135, -0.183, 0.063, -0.24, 0.575, 0.04, HAIR)
