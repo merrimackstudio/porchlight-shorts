@@ -98,6 +98,12 @@ def mix(folder, board):
         if sc["shot"] == "run" and board.get("animation_engine") != "motion_v2":
             for at in np.arange(0.09, span, 0.316):
                 noise(start + at, 0.034, "tap", 0.17)
+        if sc["shot"] in {"vip_price", "vip_pizza", "vip_water", "vip_phone"}:
+            noise(start + 0.36 * span, 0.032, "lock", 0.16)
+        if sc["shot"] in {"vip_arrival", "vip_departure"}:
+            noise(start + 0.18 * span, 0.024, "air", 0.46)
+        if sc["shot"] == "vip_departure":
+            noise(start + 0.23 * span, 0.062, "tap", 0.17)
         if sc["shot"] == "receipt":
             noise(start, 0.071, "air", 0.26)
         if sc["shot"] == "door":
