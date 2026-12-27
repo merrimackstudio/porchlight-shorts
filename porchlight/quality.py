@@ -119,7 +119,25 @@ def verify(ctx, save=True):
         )
         checks["motion_contact"] = audit.get("max_contact_error_m", float("inf")) <= 0.011
         if any(
-            sc.shot in {"run", "fair_arrival", "ring_rescue", "ring_return", "proposal"} for sc in s
+            sc.shot
+            in {
+                "run",
+                "fair_arrival",
+                "ring_rescue",
+                "ring_return",
+                "proposal",
+                "bus_stop",
+                "town_search",
+                "town_ask",
+                "town_point",
+                "town_reunion",
+                "vip_hook",
+                "vip_queue",
+                "vip_arrival",
+                "vip_departure",
+                "vip_payoff",
+            }
+            for sc in s
         ):
             checks["motion_contact"] &= audit.get("stance_samples", 0) > 0
     if b.get("animation_engine") == "motion_v2":
