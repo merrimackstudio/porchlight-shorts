@@ -17,6 +17,14 @@ SHOTS = {
     "shop": "Wide view of the pizza shop and its neon sign.",
     "key": "Pip presents a gold house key.",
     "window": "A house window flashes a light signal.",
+    "mailbox_open": "Nova opens a mysterious turquoise mailbox and sees a gold ring.",
+    "ring_reveal": "Insert of the ring with its distinctive scratched band.",
+    "fair_arrival": "Nova and her father arrive at the colorful neighborhood fair.",
+    "ring_roll": "Ground-level camera follows the ring as it rolls toward the lemonade stand.",
+    "ring_rescue": "Nova crouches on planted feet, reaches and picks the ring up.",
+    "ring_return": "Nova carefully returns the ring to her father, shared grip in the middle.",
+    "proposal": "Father lowers himself and offers the ring to mother; she reacts.",
+    "mailbox_empty": "A closing insert shows the empty open mailbox.",
     "exchange": "Mira gently passes a small wrapped box to Pip; hold the shared grip for a beat.",
 }
 

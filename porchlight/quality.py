@@ -118,11 +118,27 @@ def verify(ctx, save=True):
             audit.get("unsafe_frames") == 0 and audit.get("projected_points", 0) > 0
         )
         checks["motion_contact"] = audit.get("max_contact_error_m", float("inf")) <= 0.011
-        if any(sc.shot == "run" for sc in s):
+        if any(
+            sc.shot in {"run", "fair_arrival", "ring_rescue", "ring_return", "proposal"} for sc in s
+        ):
             checks["motion_contact"] &= audit.get("stance_samples", 0) > 0
     if b.get("animation_engine") == "motion_v2":
         checks["grip_contact"] = audit.get("max_grip_error_m", float("inf")) <= 0.011
-        if any(sc.shot in {"run", "tip", "receipt", "lot", "knock", "exchange"} for sc in s):
+        if any(
+            sc.shot
+            in {
+                "run",
+                "tip",
+                "receipt",
+                "lot",
+                "knock",
+                "exchange",
+                "ring_rescue",
+                "ring_return",
+                "proposal",
+            }
+            for sc in s
+        ):
             checks["grip_contact"] &= audit.get("grip_samples", 0) > 0
     report = {
         "passed": all(checks.values()),

@@ -60,3 +60,26 @@ applies the mouth only to the chosen actor, while eyes/brows and listener
 body acting remain independent. This does not create phoneme-perfect
 human speech, distinct cloned character voices, or a validated Blender
 facial rig; those require further authored character and rig work.
+
+## Cast and environments extension
+
+The `rigs.py` identity profiles share the articulated limb and grip
+solver with distinct silhouettes, skin, hair, wardrobe and uniform
+scale. The existing courier and Pip remain supported. Nova, Father
+and Mother introduce different costumes and ages. A planted crouch
+uses the same GaitPose contract, keeping each ankle anchor fixed as
+the pelvis lowers and rises. It is not yet a true mesh-constrained
+kneeling pose.
+
+`fair.py` adds a reusable mailbox, modular fair booth, banners, ring
+prop and eight staging actions: mailbox opening, ring insert, fair
+arrival, rolling, crouch-and-retrieve, shared-grip return, proposal
+and empty mailbox. New action shots always use the contact-enabled
+staging primitives, while the original shot families retain their
+configured engine. Fair approach footfalls and handoff impacts are
+scheduled from movement. Ring rotation uses nominal band arc length,
+rather than a complete rolling-body physics simulation. The gem's
+ground contact is stylized. Scene framing and prop/ankle target distances
+are sampled automatically; these tests do not prove mesh collision or
+a particular physical-device UI. Dialogue can target the visible new
+cast; narration remains independent.
