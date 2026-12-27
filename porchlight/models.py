@@ -39,6 +39,23 @@ Shot = Literal[
     "ring_return",
     "proposal",
     "mailbox_empty",
+    "bus_stop",
+    "town_search",
+    "town_ask",
+    "town_point",
+    "town_reunion",
+    "vip_hook",
+    "vip_price",
+    "vip_objection",
+    "vip_pitch",
+    "vip_pizza",
+    "vip_water",
+    "vip_queue",
+    "vip_arrival",
+    "vip_departure",
+    "vip_stranded",
+    "vip_phone",
+    "vip_payoff",
 ]
 Style = Literal["lantern", "sunny", "neon"]
 
@@ -112,7 +129,12 @@ class Beat(Strict):
     line: str = Field(min_length=2, max_length=150)
     tail: float = Field(default=0.12, ge=0, le=1.6)
     # Editorial acting choices remain optional for existing scripts.
-    motion_action: Literal["idle", "react", "reach", "wave", "crouch"] | None = None
+    motion_action: (
+        Literal[
+            "idle", "react", "reach", "wave", "crouch", "search", "worry", "point", "relief", "listen"
+        ]
+        | None
+    ) = None
     motion_intensity: float = Field(1.0, ge=0, le=1.2)
     speaker: Literal["narrator", "mira", "pip", "nova", "father", "mother"] = "narrator"
 
@@ -128,6 +150,11 @@ class Beat(Strict):
             "ring_rescue": {"nova"},
             "ring_return": {"nova", "father"},
             "proposal": {"father", "mother"},
+            "bus_stop": {"nova"},
+            "town_search": {"nova"},
+            "town_ask": {"nova", "mira"},
+            "town_point": {"nova", "mira"},
+            "town_reunion": {"nova", "pip"},
         }
         if self.speaker != "narrator" and self.speaker not in visible.get(self.shot, set()):
             raise ValueError("Dialogue requires a shot with the named speaker visible")
