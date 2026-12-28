@@ -1,0 +1,6 @@
+platform,video_id,creator,title,published_at,observed_at,views,source,url,format,likes,comments,shares,follows,average_percent_viewed,stayed_to_watch,series,part,hook,beat
+youtube,example1,synthetic-demo,Example 1,2026-12-01T12:00:00Z,2026-12-02T12:00:00Z,100,owner_export,https://example.com/1,short,6,1,2,1,60,55,,,,
+youtube,example2,synthetic-demo,Example 2,2026-12-02T12:00:00Z,2026-12-03T12:00:00Z,200,owner_export,https://example.com/2,short,8,3,5,2,65,60,,,,
+youtube,example3,synthetic-demo,Example 3,2026-12-03T12:00:00Z,2026-12-04T12:00:00Z,300,owner_export,https://example.com/3,short,25,3,7,4,70,65,,,,
+youtube,example4,synthetic-demo,Example Part 1,2026-12-04T12:00:00Z,2026-12-05T12:00:00Z,1000,owner_export,https://example.com/4,short,90,33,48,10,85,74,demo,1,Immediate conflict,Physical clue
+youtube,example5,synthetic-demo,Example Part 2,2026-12-04T16:00:00Z,2026-12-05T16:00:00Z,800,owner_export,https://example.com/5,short,70,21,27,9,80,72,demo,2,Immediate rehook,Payoff
