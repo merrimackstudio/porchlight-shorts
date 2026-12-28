@@ -119,3 +119,7 @@ outward-facing triangles, and flexible two-section straps whose endpoints
 follow the prop rim and the actual hand position. Stable names are required
 for interval-specific collision rules; author separate geometry groups for
 parts that are created or removed during the shot.
+
+### Optional original prop kit, camera QA and VFX
+
+See [the integration guide](docs/ORIGINAL_PROPS_CAMERA_VFX.md). These modules are opt-in, do not replace existing story engines, and export only when requested.
