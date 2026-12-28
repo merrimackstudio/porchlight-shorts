@@ -100,3 +100,22 @@ Original code and story materials use the [MIT license](LICENSE). Font licenses 
 
 ### Animation engine
 The reusable `motion_v2` engine adds prop-space grip locks and motion-synchronized Foley to the V1 planned footfalls, articulated limbs, layered acting and mobile framing checks. New projects use it in the provided configuration; classic source and outputs remain supported. See [Animation architecture and Blender bridge](docs/ANIMATION.md).
+
+### Per-frame physical-interaction QA
+
+For authored shots, `porchlight.art.collision` captures real evaluated box and
+native-mesh primitives via `geometry_group(stage, name)`. Use separate group
+names for separately moving characters and props, then pass their combined
+solids to `audit_frame` or build them afresh for every output frame with
+`audit_sequence`. The oriented-bounds SAT test includes object rotation, scale
+and actual mesh bounds. Explicit `ContactAllowance` rules name the specific
+pair, inclusive frame interval and maximum intended contact depth; avoid
+global collision exemptions. Results are candidate collisions, not a guarantee
+of perfect mesh-level clearance. Inspect silhouettes, finger contact and prop
+motion visually before release. No upload is triggered by an audit.
+
+`porchlight.art.physical_props` supplies reusable rounded native meshes with
+outward-facing triangles, and flexible two-section straps whose endpoints
+follow the prop rim and the actual hand position. Stable names are required
+for interval-specific collision rules; author separate geometry groups for
+parts that are created or removed during the shot.
