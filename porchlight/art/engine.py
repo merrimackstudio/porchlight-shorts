@@ -185,16 +185,20 @@ PALETTES = {
 
 
 class Renderer:
-    def __init__(self, width, height, style="lantern"):
+    def __init__(self, width, height, style="lantern", *, fragment_shader=None, grade_shader=None):
         self.wh = (width, height)
         self.g = g = gl.create_standalone_context(backend="egl", require=330)
-        self.main = g.program(vertex_shader=VERT, fragment_shader=FRAG)
+        self.main = g.program(
+            vertex_shader=VERT, fragment_shader=FRAG if fragment_shader is None else fragment_shader
+        )
         self.shadow = g.program(
             vertex_shader=VERT,
             fragment_shader="""#version 330
         void main(){}""",
         )
-        self.grade = g.program(vertex_shader=SCREEN, fragment_shader=GRADE)
+        self.grade = g.program(
+            vertex_shader=SCREEN, fragment_shader=GRADE if grade_shader is None else grade_shader
+        )
         v = g.buffer(bevel())
         self.inst = g.buffer(reserve=20000 * 20 * 4, dynamic=True)
         self.arrays = [
