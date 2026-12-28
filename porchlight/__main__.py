@@ -49,10 +49,33 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--live", action="store_true")
+    manifest = sub.add_parser("release-manifest", help="Inspect an external native master")
+    manifest.add_argument("master", type=Path)
+    manifest.add_argument("manifest", type=Path)
+    approval = sub.add_parser("release-approve", help="Confirm an exact external-master manifest")
+    approval.add_argument("manifest", type=Path)
+    approval.add_argument("master", type=Path)
+    approval.add_argument("approval", type=Path)
+    release = sub.add_parser("release", help="Dry-run or upload an explicitly approved master")
+    release.add_argument("manifest", type=Path)
+    release.add_argument("master", type=Path)
+    release.add_argument("--approval", type=Path)
+    release_mode = release.add_mutually_exclusive_group(required=True)
+    release_mode.add_argument("--dry-run", action="store_true")
+    release_mode.add_argument("--live", action="store_true")
+    auth.add_argument("--loopback-port", type=int, default=0)
+    auth.add_argument("--no-browser", action="store_true")
     a = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     cfg = Settings.load(a.config)
+    if a.cmd in ("release-manifest", "release-approve", "release"):
+        from .releases import release_cli
+
+        if a.cmd == "release" and a.live and a.approval is None:
+            raise ValueError("--live requires --approval")
+        release_cli(a.cmd, a, cfg)
+        return
     q = Queue(cfg)
 
     def show(x):
@@ -102,7 +125,7 @@ def main():
         print("Read docs/PRIVACY.md and https://www.youtube.com/t/terms before connecting.")
         if input("Type AGREE to accept and authorize " + a.purpose + " access: ") != "AGREE":
             return
-        authorize(a.purpose, a.client)
+        authorize(a.purpose, a.client, port=a.loopback_port, open_browser=not a.no_browser)
         show(identity(session(a.purpose)))
     elif a.cmd == "cleanup":
         clean(q)

@@ -38,16 +38,23 @@ TERMS = "https://www.youtube.com/t/terms"
 PRIVACY = "https://policies.google.com/privacy"
 
 
-def authorize(purpose, client):
+def authorize(purpose, client, *, port=0, open_browser=True):
     """Interactive loopback flow. Request read access separately from upload."""
     if purpose not in SCOPES:
         raise ValueError("Unknown access scope")
+    if not 0 <= port <= 65535:
+        raise ValueError("Invalid loopback port")
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     flow = InstalledAppFlow.from_client_secrets_file(
         str(client), scopes=[SCOPE + x for x in SCOPES[purpose]], autogenerate_code_verifier=True
     )
     creds = flow.run_local_server(
-        host="127.0.0.1", port=0, timeout_seconds=300, access_type="offline", prompt="consent"
+        host="127.0.0.1",
+        port=port,
+        open_browser=open_browser,
+        timeout_seconds=300,
+        access_type="offline",
+        prompt="consent",
     )
     if not creds.refresh_token:
         raise ValueError("No offline consent received")
