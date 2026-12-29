@@ -74,6 +74,10 @@ python -m porchlight.story_lab check docs/story-plan-example.json
 python -m porchlight.story_lab animatic docs/story-plan-example.json
 ~~~
 
+For optional per-character Rhubarb lip cue interchange and actual-cut review, see
+[Editorial interchange](docs/EDITORIAL_INTEROP.md). These tools do not change the
+existing renderer or publish content.
+
 ## Design and architecture
 
 | Stage | Replaceable module | Main output |
