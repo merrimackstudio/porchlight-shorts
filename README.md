@@ -135,3 +135,5 @@ parts that are created or removed during the shot.
 ### Optional original prop kit, camera QA and VFX
 
 See [the integration guide](docs/ORIGINAL_PROPS_CAMERA_VFX.md). These modules are opt-in, do not replace existing story engines, and export only when requested.
+
+- [Action-timed effects: grounded contact marks, particles and charged visual cues](docs/ACTION_TIMED_EFFECTS.md)
