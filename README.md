@@ -62,6 +62,18 @@ porchlight check JOB_ID
 
 The one-shot worker drains pending jobs and retries before exiting. Run the enqueue command from a scheduler if desired. No repeating schedule is installed. Planned runs with the dry-run flag make no API calls, generate no video and reserve no topic.
 
+### Story Lab: plan before rendering
+
+Develop an original narrative using [Story Lab](docs/STORY_LAB.md). Validate the first
+two seconds, causal escalation, character dialogue and physical actions, continuity,
+paired-episode payoff, runtime and potential duplicates against your private script slate.
+The timed animatic work order is review-only; it is not a rendered asset or release approval.
+
+~~~bash
+python -m porchlight.story_lab check docs/story-plan-example.json
+python -m porchlight.story_lab animatic docs/story-plan-example.json
+~~~
+
 ## Design and architecture
 
 | Stage | Replaceable module | Main output |
