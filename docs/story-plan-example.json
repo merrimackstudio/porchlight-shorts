@@ -1,0 +1,120 @@
+{
+  "slug": "misplaced-ticket",
+  "title": "The misplaced ticket",
+  "format": "comedy",
+  "premise": "A cashier finds a queue ticket which belongs to the wrong counter.",
+  "stakes": "Returning the ticket may cost her a turn.",
+  "outcome": "The ticket turns out to be a claim slip and reunites a lost object.",
+  "locations": [
+    "counter"
+  ],
+  "props": [
+    "ticket"
+  ],
+  "characters": [
+    {
+      "id": "cashier",
+      "objective": "Find the ticket owner.",
+      "voice_key": "voice-a",
+      "speech_style": "Short direct questions."
+    },
+    {
+      "id": "visitor",
+      "objective": "Recover a missing parcel.",
+      "voice_key": "voice-b",
+      "speech_style": "Carefully explains details."
+    }
+  ],
+  "target_seconds": 15,
+  "beats": [
+    {
+      "id": "start",
+      "kind": "hook",
+      "duration_seconds": 2,
+      "location": "counter",
+      "visible": [
+        "cashier"
+      ],
+      "speaker": "cashier",
+      "line": "Wrong ticket!",
+      "visual": "Cashier turns the paper ticket toward camera.",
+      "changes": "A mixup appears.",
+      "stakes_level": 1,
+      "opens": [
+        "owner"
+      ],
+      "introduces": [
+        "ticket-found"
+      ],
+      "actions": [
+        {
+          "actor": "cashier",
+          "verb": "turn",
+          "prop": "ticket",
+          "minimum_seconds": 0.8,
+          "capability": "ready",
+          "contact": true
+        }
+      ]
+    },
+    {
+      "id": "search",
+      "kind": "escalation",
+      "duration_seconds": 4,
+      "location": "counter",
+      "visible": [
+        "cashier",
+        "visitor"
+      ],
+      "speaker": "cashier",
+      "line": "I have to find the owner.",
+      "visual": "Cashier checks the ticket against a counter label.",
+      "cause": [
+        "start"
+      ],
+      "requires": [
+        "ticket-found"
+      ],
+      "changes": "Her queue closes early.",
+      "stakes_level": 3
+    },
+    {
+      "id": "clue",
+      "kind": "reveal",
+      "duration_seconds": 4,
+      "location": "counter",
+      "visible": [
+        "visitor"
+      ],
+      "speaker": "visitor",
+      "line": "That number matches my claim slip.",
+      "visual": "Visitor points to the number on the paper.",
+      "cause": [
+        "search"
+      ],
+      "changes": "The ticket has a second purpose.",
+      "stakes_level": 4
+    },
+    {
+      "id": "finish",
+      "kind": "payoff",
+      "duration_seconds": 5,
+      "location": "counter",
+      "visible": [
+        "cashier",
+        "visitor"
+      ],
+      "speaker": "visitor",
+      "line": "Now I can collect my parcel.",
+      "visual": "Cashier returns the slip to the visitor.",
+      "cause": [
+        "clue"
+      ],
+      "changes": "The lost owner is identified.",
+      "stakes_level": 0,
+      "closes": [
+        "owner"
+      ]
+    }
+  ]
+}
