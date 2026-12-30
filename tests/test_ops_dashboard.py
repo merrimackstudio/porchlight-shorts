@@ -38,3 +38,19 @@ class DashboardTests(unittest.TestCase):
             self.assertFalse(result["workers"]["nodes"][0]["online"])
             self.assertEqual(result["workers"]["nodes"][0]["state"], "stale")
             self.assertNotIn("internal-id", json.dumps(result))
+
+    def test_growth_module_cards_are_explicit_and_do_not_claim_data(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            result = status(p)
+            rows = {row["id"]: row for row in result["modules"]}
+            for key in (
+                "story_intelligence",
+                "animation_director",
+                "audience_intelligence",
+                "thumbnail_lab",
+                "localization",
+                "recovery_finance",
+            ):
+                self.assertEqual(rows[key]["state"], "available")
+                self.assertIsNone(rows[key]["evidence"])

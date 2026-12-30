@@ -145,3 +145,5 @@ See [the integration guide](docs/ORIGINAL_PROPS_CAMERA_VFX.md). These modules ar
 ### Optional distributed creator operations
 
 See [the operations suite](docs/OPS_SUITE.md) for private worker coordination, source-separated analytics, media QA, a rights-reviewed asset catalog, release receipts, and review-only repurposing. These modules are additive and do not change the existing upload authorization workflow.
+
+See [the growth and quality suite](docs/OPS_GROWTH_SUITE.md) for story scoring, motion evidence review, retention and audience themes, cover candidates, optional subtitle localization, and recovery/finance review.
