@@ -13,11 +13,17 @@ from .render_status import load_snapshot
 
 MODULES = {
     "controller": ("Production controller", "VPS", "controller.sqlite"),
-    "analytics": ("Audience intelligence", "Cloud + VPS", "analytics.sqlite"),
+    "analytics": ("Performance analytics", "Cloud + VPS", "analytics.sqlite"),
     "qc": ("Quality control", "Cloud + VPS", None),
     "assets": ("Asset library", "VPS", "assets.sqlite"),
     "publishing": ("Release control", "VPS + authorized platforms", "publishing.sqlite"),
     "repurpose": ("Content repurposing", "Cloud", None),
+    "story_intelligence": ("Story intelligence", "Cloud", None),
+    "animation_director": ("Animation director", "Cloud + VPS", None),
+    "audience_intelligence": ("Retention and audience themes", "Cloud + VPS", None),
+    "thumbnail_lab": ("Thumbnail lab", "Cloud + VPS", None),
+    "localization": ("Localization review", "Cloud", None),
+    "recovery_finance": ("Recovery and financial guard", "VPS + Cloud", None),
 }
 TABLES = {
     "jobs",
