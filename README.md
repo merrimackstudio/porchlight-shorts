@@ -149,3 +149,7 @@ See [the operations suite](docs/OPS_SUITE.md) for private worker coordination, s
 See [the growth and quality suite](docs/OPS_GROWTH_SUITE.md) for story scoring, motion evidence review, retention and audience themes, cover candidates, optional subtitle localization, and recovery/finance review.
 
 The [filmmaking suite](docs/OPS_FILMMAKING_SUITE.md) adds native motion rig recipes, metric set layout, dialogue and Foley mixing, measured render planning, and exact frame assembly; an opt-in dispatcher extension accepts append-only queue changes.
+
+See the [advanced animation pipeline](docs/OPS_ADVANCED_PIPELINE.md) for timed facial performance, subtitles, geometry-aware cinematography, grounded effects and versioned archive integrity.
+
+See the [authenticated operator cockpit](docs/OPS_CONTROL_COCKPIT.md) for opt-in live dispatch controls and review requests.

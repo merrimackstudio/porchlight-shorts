@@ -17,15 +17,18 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
 import tarfile
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
 
+from .control import claim_gate, process_identity, state_binding, write_gate_status
+from .control import read_state as read_control_state
 from .controller import (
     Controller,
     ControllerError,
@@ -768,7 +771,15 @@ def receipt_entries(claim, receipt, cap):
 
 
 class Dispatcher:
-    def __init__(self, cfg, enable=False, transport=None, clock=time.time, queue_reload_path=None):
+    def __init__(
+        self,
+        cfg,
+        enable=False,
+        transport=None,
+        clock=time.time,
+        queue_reload_path=None,
+        control_state=None,
+    ):
         self.cfg = cfg
         self.enable = enable and cfg["enabled"]
         self.transport = transport or Transport(cfg)
@@ -777,6 +788,16 @@ class Dispatcher:
         self.artifacts = Path(cfg["artifact_dir"])
         self.children = {}
         self.stop_requested = False
+        self.control_state = control_state
+        self.control_owner = (os.geteuid(), os.getegid())
+        if control_state is not None and os.geteuid() == 0:
+            try:
+                owner = pwd.getpwnam(cfg["workers"]["vps"]["run_as"])
+                require(owner.pw_uid > 0, "control owner must be non-root")
+                self.control_owner = (owner.pw_uid, owner.pw_gid)
+            except (KeyError, ValueError, OSError):
+                self.control_owner = None  # fail closed; keep monitoring any prior job
+        self.control_status = {"state": "disabled"}
         self.queue_reload_path = queue_reload_path
         self.queue_reload_status = {"state": "disabled" if queue_reload_path is None else "pending"}
         if self.enable:
@@ -1100,11 +1121,49 @@ class Dispatcher:
                 ctl, path, record, "Dispatch ownership uncertain; inspect actual native receipt"
             )
 
+    def _control_snapshot(self):
+        if self.control_state is None:
+            return {"state": "disabled"}
+        try:
+            require(self.control_owner is not None, "verified control owner unavailable")
+            current = read_control_state(self.control_state, self.control_owner[0])
+            result = {"schema": 1, "state": "enforced", "observed_at": self.clock(), **current}
+        except (ControllerError, OSError, ValueError, TypeError, sqlite3.Error):
+            result = {"schema": 1, "state": "held_invalid", "observed_at": self.clock(), "paused": True}
+        # A private operator status receipt, not an authoritative control command.
+        try:
+            require(self.control_owner is not None, "verified control owner unavailable")
+            write_gate_status(
+                self.control_state,
+                result
+                | {
+                    "process": process_identity(os.getpid()),
+                    "state_binding": state_binding(self.control_state),
+                },
+                self.control_owner[0],
+                self.control_owner[1],
+            )
+        except (OSError, ValueError, IndexError):
+            return {
+                "schema": 1,
+                "state": "held_status_unavailable",
+                "observed_at": self.clock(),
+                "paused": True,
+            }
+        return result
+
     def tick(self):
         if not self.enable:
             return self.observe()
         with Controller(self.cfg["database"], clock=self.clock) as ctl:
             self._monitor(ctl)
+            self.control_status = self._control_snapshot()
+            if self.control_state is not None and self.control_status.get("paused", True):
+                return self.observe() | {
+                    "mode": "enabled",
+                    "queue_reload": self.queue_reload_status,
+                    "control_gate": self.control_status,
+                }
             if self.queue_reload_path is not None:
                 try:
                     candidate = read_reload_candidate(self.queue_reload_path)
@@ -1124,6 +1183,7 @@ class Dispatcher:
                     return self.observe() | {
                         "mode": "enabled",
                         "queue_reload": self.queue_reload_status,
+                        "control_gate": self.control_status,
                     }
             snapshot = ctl.status()
             nodes = worker_snapshot(self.cfg, self.clock())
@@ -1131,6 +1191,10 @@ class Dispatcher:
             for worker in self.cfg["workers"]:
                 if self.stop_requested:
                     break
+                if self.control_state is not None and not self.control_status.get("workers", {}).get(
+                    worker, False
+                ):
+                    continue
                 active = [
                     a
                     for a in snapshot["allocations"]
@@ -1168,10 +1232,27 @@ class Dispatcher:
                     continue
                 if not ready:
                     continue
-                ctl.register(worker, self.capability(worker, temp, credit, True))
-                claim = ctl.claim(
-                    worker, ttl=self.cfg["lease_ttl"], telemetry_max_age=self.cfg["snapshot_max_age"]
+                # Serialize the short claim against an operator pause committed
+                # on another HTTP thread/process. Existing claims are unaffected.
+                gate = (
+                    claim_gate(self.control_state, worker, self.control_owner[0])
+                    if self.control_state is not None
+                    else nullcontext((True, None))
                 )
+                try:
+                    with gate as (allowed, _revision):
+                        if not allowed or self.stop_requested:
+                            continue
+                        ctl.register(worker, self.capability(worker, temp, credit, True))
+                        claim = ctl.claim(
+                            worker,
+                            ttl=self.cfg["lease_ttl"],
+                            telemetry_max_age=self.cfg["snapshot_max_age"],
+                        )
+                except (ControllerError, OSError, ValueError, TypeError, sqlite3.Error):
+                    # If claim fails ambiguously the controller remains authoritative;
+                    # don't retry automatically or infer prior launch state.
+                    continue
                 if not claim["claimed"]:
                     continue
                 resolved = self.cfg["jobs"].get(claim["job_id"], {}).get(worker)
@@ -1183,7 +1264,11 @@ class Dispatcher:
                     )
                     continue
                 self._launch(ctl, claim, resolved)
-        return self.observe() | {"mode": "enabled", "queue_reload": self.queue_reload_status}
+        return self.observe() | {
+            "mode": "enabled",
+            "queue_reload": self.queue_reload_status,
+            "control_gate": self.control_status,
+        }
 
 
 def main(argv=None):
@@ -1196,13 +1281,25 @@ def main(argv=None):
         action="store_true",
         help="enabled daemon only; append-only private config reload",
     )
+    p.add_argument(
+        "--control-state",
+        help="optional private operator-control SQLite DB; fail closed on missing/invalid",
+    )
     a = p.parse_args(argv)
     try:
         cfg = read_reload_candidate(a.config) if a.reload_queue else config_load(a.config)
         if a.enable:
             require(cfg["enabled"], "dispatcher disabled in private config")
         require(not a.reload_queue or (a.enable and a.daemon), "queue reload requires enabled daemon")
-        d = Dispatcher(cfg, enable=a.enable, queue_reload_path=a.config if a.reload_queue else None)
+        require(
+            not a.control_state or (a.enable and a.daemon), "operator control requires enabled daemon"
+        )
+        d = Dispatcher(
+            cfg,
+            enable=a.enable,
+            queue_reload_path=a.config if a.reload_queue else None,
+            control_state=a.control_state,
+        )
         if not a.enable:
             require(not a.daemon, "observe mode is a single read-only tick")
             print(json.dumps(d.observe(), indent=2, sort_keys=True))
@@ -1226,6 +1323,7 @@ def main(argv=None):
                             "mode": "enabled",
                             "generated_at": state["generated_at"],
                             "queue_reload": state.get("queue_reload"),
+                            "control_gate": state.get("control_gate"),
                         }
                     ),
                     flush=True,

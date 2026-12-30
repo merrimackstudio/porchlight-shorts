@@ -29,6 +29,11 @@ MODULES = {
     "dialogue_mix_lab": ("Dialogue and Foley mix lab", "Cloud + VPS", None),
     "render_efficiency": ("Render budget and cache planning", "VPS + Cloud", None),
     "film_assembly": ("Verified frame assembly", "Cloud + VPS", None),
+    "lip_sync_lab": ("Lip sync and facial performance", "Cloud", None),
+    "caption_studio": ("Word-timed caption studio", "Cloud + VPS", None),
+    "cinematography_lab": ("Cinematography and shot planning", "Cloud", None),
+    "effects_lab": ("Grounded effects and prop dynamics", "Cloud", None),
+    "archive_integrity": ("Versioned archive and provenance", "Cloud + VPS", None),
 }
 TABLES = {
     "jobs",

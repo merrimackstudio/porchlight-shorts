@@ -67,3 +67,16 @@ class DashboardTests(unittest.TestCase):
             ):
                 self.assertEqual(rows[key]["state"], "available")
                 self.assertIsNone(rows[key]["evidence"])
+
+    def test_advanced_pipeline_cards_are_evidence_neutral(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = {r["id"]: r for r in status(Path(d))["modules"]}
+            for key in (
+                "lip_sync_lab",
+                "caption_studio",
+                "cinematography_lab",
+                "effects_lab",
+                "archive_integrity",
+            ):
+                self.assertEqual(rows[key]["state"], "available")
+                self.assertIsNone(rows[key]["evidence"])
