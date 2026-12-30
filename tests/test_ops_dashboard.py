@@ -54,3 +54,16 @@ class DashboardTests(unittest.TestCase):
             ):
                 self.assertEqual(rows[key]["state"], "available")
                 self.assertIsNone(rows[key]["evidence"])
+
+    def test_filmmaking_tools_have_explicit_cards(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = {r["id"]: r for r in status(Path(d))["modules"]}
+            for key in (
+                "motion_rig_lab",
+                "scene_layout_lab",
+                "dialogue_mix_lab",
+                "render_efficiency",
+                "film_assembly",
+            ):
+                self.assertEqual(rows[key]["state"], "available")
+                self.assertIsNone(rows[key]["evidence"])

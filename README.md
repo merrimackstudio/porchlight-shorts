@@ -147,3 +147,5 @@ See [the integration guide](docs/ORIGINAL_PROPS_CAMERA_VFX.md). These modules ar
 See [the operations suite](docs/OPS_SUITE.md) for private worker coordination, source-separated analytics, media QA, a rights-reviewed asset catalog, release receipts, and review-only repurposing. These modules are additive and do not change the existing upload authorization workflow.
 
 See [the growth and quality suite](docs/OPS_GROWTH_SUITE.md) for story scoring, motion evidence review, retention and audience themes, cover candidates, optional subtitle localization, and recovery/finance review.
+
+The [filmmaking suite](docs/OPS_FILMMAKING_SUITE.md) adds native motion rig recipes, metric set layout, dialogue and Foley mixing, measured render planning, and exact frame assembly; an opt-in dispatcher extension accepts append-only queue changes.

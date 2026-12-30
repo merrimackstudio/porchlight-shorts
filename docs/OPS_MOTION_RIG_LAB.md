@@ -1,0 +1,27 @@
+# Motion Rig Lab (fixed-length animation recipe library)
+
+An additive procedural system for original block-character arm/leg actions. This is the authored pose layer, separate from the existing porchlight.art.motion.solve_limb, gait export and Blender Motion Bridge: the earlier solver is stateless and uses renderer-neutral +Y-up coordinates; this lab adds world-point poles, continuous quaternion orientations, explicit weight blending, contact windows and measured native Blender bake. It does not replace existing locomotion or animations automatically. No external models, plugin purchases, production renders, or networking.
+
+## Plan original motion
+
+    python -m porchlight.ops.motion_rig_lab --action reach --duration 1.5 --fps 24 --upper .40 --lower .40 --output reach.json
+
+Reach, carry, point, react, and footstep are independent, original examples for one two-bone chain. They produce exact frame-indexed samples from time zero to the rounded duration endpoint (37 samples for 1.5s at 24 fps). These are pose control samples, not encoded video frames. Units are metres, right-handed XYZ with +Z up, +Y forward, unlike the older portable +Y-up export.
+
+Use solve(root,target,upper,lower,pole,previous=last,weight=...,neutral=...) for scene-specific plans. All arguments use world positions and the pole is a world point, not a direction vector. Set previous to the last sequential authored result; independent clips start without it. Analytic link geometry solves the joint with the law of cosines, clamps target distance to physically reachable near/far limits while preserving both link lengths, and emits actual requested-target clamp error. A target at the root uses the previous direction, a collinear pole transports the prior bend plane and flags fallback, and pole reflections preserve prior hemisphere and flag adjustment (intentional elbow-plane changes should be staged explicitly, not silently forced). A local +Y bone direction and consistent bend plane produce a WXYZ rotation quaternion; matching successive hemispheres avoids sign flips. Interpolation weights are applied to target space and solved again instead of mixing solved joints (which could shrink limbs). This is an IK target blend, **not** vertex skin-weight authoring. C2 timing curves give zero endpoint velocity/acceleration for the interpolated motion; rotations and angular speeds are reported, not subject to an invented universal quality guarantee.
+
+Reach holds a grip point for a timed interval, carry follows the root, point blends weight toward an extension, react anticipates then settles, and footstep lifts one sole point over a smooth arc and world-locks it during explicit plant windows. The footstep recipe is only one chain/step, not a whole-body biped gait. Every contact interval contains an intended target point; it is not measured surface contact and does not establish prop ownership.
+
+## Optional native Blender action bake
+
+Requires Blender installed (tested 4.3.2), a dedicated saved source scene and clean root/connected-child armature pair with unit world scale, no prior action/NLA/drivers or constraints, and matching rest lengths in metres. For integrated characters duplicate a dedicated rig and remap it deliberately; existing attached production action data is never cleared or replaced.
+
+    blender -b --disable-autoexec --python-exit-code 1 -t 2 source.blend -P tools/blender_motion_rig_lab.py -- --clip reach.json --rig Rig --upper UpperArm --lower Forearm --output baked.blend --report pose-bake.json
+
+The adapter reloads the trusted source with embedded scripts disabled, transforms each authored world rotation/point into armature space, inserts native editable pose channels into a named Action, maintains local quaternion hemisphere continuity and selects dense linear F-curves to avoid interpolation overshoot between sample keys. The Action can be inspected in the Action Editor and stashed or blended using Blender's normal NLA workflow manually. The tool does not overwrite a source or existing output path. It calculates evaluated pose bone head/tail positions for each frame with the dependency graph, rejects >0.1 mm authored pose deviations or >0.01 mm joint disconnects and reports mapped contact-point error. Source/clip/new .blend hashes are recorded. Pass means only the scoped native pose measurements passed. Linked dependencies, dynamics, material visibility, evaluated skin/seams, collisions, true point-to-mesh distance, body balance, actor acting and final frame quality are not established. Review at full speed and run blender_animation_director_export.py, the director and media_qc on the actual finished source/master separately.
+
+## Verification
+
+    python -m unittest discover -s tests -p test_ops_motion_rig_lab.py -v
+
+Eight tests cover every original recipe with all sampled fixed lengths and quaternion-axis checks, continuity at pole degeneracy/reflection, far/near clamps, explicit blending, immobile foot contact intervals, invalid inputs, CLI output, and a real generated Blender fixture. The Blender fixture bakes a 13-frame native connected two-bone action, evaluates every frame and verifies source hash preservation, measured bone lengths, mapped-contact error and seam error within the declared tolerances. No actual production scene or render has been verified by this change. Blender integration is skipped explicitly if Blender is unavailable.
