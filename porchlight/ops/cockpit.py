@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import control, dashboard
+from . import control, dashboard, shot_review, shot_review_web
 from .controller import Controller, require
 
 BODY_LIMIT = 8192
@@ -37,7 +37,7 @@ def unique_json(data):
 def validate_config(c):
     require(
         isinstance(c, dict)
-        and set(c)
+        and set(c) - {"shot_review"}
         == {
             "schema",
             "enabled",
@@ -91,6 +91,7 @@ def validate_config(c):
             and not any(ord(x) < 32 for x in c[k]),
             "absolute local path required",
         )
+    shot_review_web.validate_config(c.get("shot_review"), c["operators"])
     return c
 
 
@@ -286,6 +287,7 @@ def create_server(cfg, port=11222, clock=time.time):
     cfg = validate_config(cfg)
     host = urlsplit(cfg["origin"]).netloc
     csrf = CSRF(clock=clock)
+    review_cfg = cfg.get("shot_review")
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "PlotRoar/1"
@@ -338,9 +340,38 @@ def create_server(cfg, port=11222, clock=time.time):
                 return self.respond(403, {"error": "Forbidden"})
             if self.path == "/":
                 nonce = secrets.token_urlsafe(24)
+                page = HTML
+                if shot_review_web.allowed(review_cfg, actor):
+                    page = page.replace(
+                        "<section><h2>Worker telemetry</h2>",
+                        '<section class="card"><h2>Shot review</h2><p>Versioned stages, exact frame notes and corrections.</p><a href="/shot-review">Open private shot review</a></section><section><h2>Worker telemetry</h2>',
+                        1,
+                    )
                 return self.respond(
-                    200, HTML.replace("{NONCE}", nonce).encode(), "text/html; charset=utf-8", nonce
+                    200, page.replace("{NONCE}", nonce).encode(), "text/html; charset=utf-8", nonce
                 )
+            if self.path in ("/shot-review", "/api/shot-review"):
+                if review_cfg is None:
+                    return self.respond(404, {"error": "Not found"})
+                if not shot_review_web.allowed(review_cfg, actor):
+                    return self.respond(403, {"error": "Forbidden"})
+                if self.path == "/shot-review":
+                    nonce = secrets.token_urlsafe(24)
+                    return self.respond(
+                        200,
+                        shot_review_web.HTML.replace("{NONCE}", nonce).encode(),
+                        "text/html; charset=utf-8",
+                        nonce,
+                    )
+                try:
+                    result = {
+                        "operator": actor,
+                        "csrf": csrf.issue(actor, cfg["origin"]),
+                        "review": shot_review_web.projection(review_cfg),
+                    }
+                    return self.respond(200, result)
+                except (OSError, ValueError, sqlite3.Error, TypeError, KeyError):
+                    return self.respond(503, {"error": "Shot review unavailable"})
             if self.path != "/api/control":
                 return self.respond(404, {"error": "Not found"})
             try:
@@ -359,8 +390,13 @@ def create_server(cfg, port=11222, clock=time.time):
             actor = self.actor(True)
             if not actor or not csrf.verify(self.one("X-PlotRoar-CSRF"), actor, cfg["origin"]):
                 return self.respond(403, {"error": "Forbidden"})
-            if self.path != "/api/control":
+            if self.path not in ("/api/control", "/api/shot-review"):
                 return self.respond(404, {"error": "Not found"})
+            if self.path == "/api/shot-review":
+                if review_cfg is None:
+                    return self.respond(404, {"error": "Not found"})
+                if not shot_review_web.allowed(review_cfg, actor):
+                    return self.respond(403, {"error": "Forbidden"})
             try:
                 require(not self.headers.get_all("Transfer-Encoding", []), "chunked body forbidden")
                 content = self.one("Content-Type")
@@ -380,6 +416,8 @@ def create_server(cfg, port=11222, clock=time.time):
                 data = self.rfile.read(n)
                 require(len(data) == n, "incomplete body")
                 r = unique_json(data)
+                if self.path == "/api/shot-review":
+                    return self.respond(200, shot_review_web.apply(review_cfg, actor, r, now=clock()))
                 # Typed plans reference exact known ledger job/source when available;
                 # hash-only media requests are still explicitly pending review.
                 control.validate_request(r)
@@ -397,11 +435,22 @@ def create_server(cfg, port=11222, clock=time.time):
                             )
                 result = control.apply(cfg["control_db"], actor, r, now=clock())
                 return self.respond(200, result)
-            except control.Conflict:
+            except (control.Conflict, shot_review.Conflict):
                 return self.respond(409, {"error": "Revision changed or request ID conflicts; refresh"})
             except (ValueError, TypeError, KeyError):
+                if self.path == "/api/shot-review":
+                    return self.respond(
+                        400,
+                        {
+                            "error": "Shot action rejected. Check the exact version, frame, blocking notes and artifact evidence."
+                        },
+                    )
                 return self.respond(400, {"error": "Invalid typed request"})
             except (OSError, sqlite3.Error):
+                if self.path == "/api/shot-review":
+                    return self.respond(
+                        503, {"error": "Shot review state or artifact evidence unavailable"}
+                    )
                 return self.respond(503, {"error": "Control state unavailable"})
 
         def do_OPTIONS(self):

@@ -153,3 +153,5 @@ The [filmmaking suite](docs/OPS_FILMMAKING_SUITE.md) adds native motion rig reci
 See the [advanced animation pipeline](docs/OPS_ADVANCED_PIPELINE.md) for timed facial performance, subtitles, geometry-aware cinematography, grounded effects and versioned archive integrity.
 
 See the [authenticated operator cockpit](docs/OPS_CONTROL_COCKPIT.md) for opt-in live dispatch controls and review requests.
+
+See the [studio production suite](docs/OPS_STUDIO_SUITE.md) for storyboard and editorial animatics, versioned shot reviews, reusable character performances, motivated lighting and color, procedural environment casting, and deterministic simulation caches.
