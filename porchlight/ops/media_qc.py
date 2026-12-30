@@ -14,6 +14,10 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from .opening_audio import QuietOverride
+from .opening_audio import evaluate as evaluate_opening
+from .opening_audio import measure as measure_opening
+
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 
@@ -34,6 +38,7 @@ class Config:
     peak_warn_db: float = -0.1
     rms_warn_db: float = -35.0
     require_audio: bool = True
+    opening_quiet_override: QuietOverride | None = None
     require_captions: bool = False
     require_collision_report: bool = False
     safe_zone: tuple[float, float, float, float] = (0.08, 0.10, 0.82, 0.78)
@@ -64,7 +69,12 @@ class Config:
             raise ValueError("expected_size dimensions must be positive")
         if not all(
             math.isfinite(v)
-            for v in (self.silence_noise_db, self.peak_warn_db, self.rms_warn_db, self.vmaf_warn)
+            for v in (
+                self.silence_noise_db,
+                self.peak_warn_db,
+                self.rms_warn_db,
+                self.vmaf_warn,
+            )
         ):
             raise ValueError("Level thresholds must be finite")
         x1, y1, x2, y2 = self.safe_zone
@@ -214,6 +224,9 @@ def _video_frames(path: Path, stream: dict[str, Any], config: Config) -> dict[st
         "first_pts": str(first),
         "last_pts": str(last),
         "last_duration_ticks": str(last_duration),
+        "first_frame_seconds": float(
+            (timestamps[1] - first if len(timestamps) > 1 else last_duration) * timebase
+        ),
         "normalized_pts_sha256": timing,
         "distinct_frame_intervals": len(set(b - a for a, b in zip(timestamps, timestamps[1:]))),
     }
@@ -326,7 +339,9 @@ def _caption_checks(report: Report, path: Path | None, cfg: Config, duration: fl
     if path is None:
         state = FAIL if cfg.require_captions else WARN
         report.add(
-            "caption_timing", state, "External captions not supplied; burned-in timing unverified"
+            "caption_timing",
+            state,
+            "External captions not supplied; burned-in timing unverified",
         )
         report.add("caption_safe_zone", state, "No caption geometry supplied")
         return
@@ -364,7 +379,11 @@ def _caption_checks(report: Report, path: Path | None, cfg: Config, duration: fl
             last_end_s=max(c["end"] for c in cues),
         )
         if info["kind"] == "srt":
-            report.add("caption_safe_zone", WARN, "SRT has no reliable rendered caption positions")
+            report.add(
+                "caption_safe_zone",
+                WARN,
+                "SRT has no reliable rendered caption positions",
+            )
             return
         w, h = info.get("playresx", 0), info.get("playresy", 0)
         if w <= 0 or h <= 0:
@@ -399,7 +418,11 @@ def _caption_checks(report: Report, path: Path | None, cfg: Config, duration: fl
 
 
 def _collision_check(
-    report: Report, path: Path | None, cfg: Config, video_hash: str | None, frame_count: int | None
+    report: Report,
+    path: Path | None,
+    cfg: Config,
+    video_hash: str | None,
+    frame_count: int | None,
 ) -> None:
     if path is None:
         report.add(
@@ -409,7 +432,11 @@ def _collision_check(
         )
         return
     if not _file(path):
-        report.add("collision_provenance", FAIL, "Supplied collision report is missing or empty")
+        report.add(
+            "collision_provenance",
+            FAIL,
+            "Supplied collision report is missing or empty",
+        )
         return
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -474,10 +501,15 @@ def _vmaf(report: Report, path: Path, reference: Path | None, cfg: Config) -> No
     try:
         filters = _run(["ffmpeg", "-hide_banner", "-filters"], cfg.timeout)
         if filters.returncode or not re.search(r"\blibvmaf\b", filters.stdout):
-            report.add("reference_vmaf", WARN, "Installed FFmpeg has no libvmaf; metric not computed")
+            report.add(
+                "reference_vmaf",
+                WARN,
+                "Installed FFmpeg has no libvmaf; metric not computed",
+            )
             return
         probe = _json_cmd(
-            ["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(reference)], cfg.timeout
+            ["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(reference)],
+            cfg.timeout,
         )
         videos = [s for s in probe.get("streams", []) if s.get("codec_type") == "video"]
         if len(videos) != 1 or videos[0].get("disposition", {}).get("attached_pic"):
@@ -551,7 +583,11 @@ def assess(
     if not _file(path):
         report.add("media_asset", FAIL, "Video missing or empty")
     elif not available:
-        report.add("media_asset", FAIL, "Required local FFmpeg and ffprobe executables unavailable")
+        report.add(
+            "media_asset",
+            FAIL,
+            "Required local FFmpeg and ffprobe executables unavailable",
+        )
     else:
         try:
             video_hash = sha256(path)
@@ -563,7 +599,16 @@ def assess(
                 bytes=path.stat().st_size,
             )
             data = _json_cmd(
-                ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-show_streams",
+                    "-show_format",
+                    "-of",
+                    "json",
+                    str(path),
+                ],
                 cfg.timeout,
             )
             video_streams = [
@@ -588,7 +633,10 @@ def assess(
                 container_duration=data.get("format", {}).get("duration"),
             )
             frames = _video_frames(path, s, cfg)
-            duration, frame_count = frames["duration_seconds"], frames["decoded_frame_count"]
+            duration, frame_count = (
+                frames["duration_seconds"],
+                frames["decoded_frame_count"],
+            )
             report.metadata.update(frames)
             expected_count_ok = cfg.expected_frames is None or frame_count == cfg.expected_frames
             expected_duration_ok = (
@@ -689,8 +737,18 @@ def assess(
                 cfg.timeout,
             )
             if sig.returncode:
-                report.add("black_frames", FAIL, "Signal detection failed", error=sig.stderr[-1200:])
-                report.add("frozen_frames", FAIL, "Signal detection failed", error=sig.stderr[-1200:])
+                report.add(
+                    "black_frames",
+                    FAIL,
+                    "Signal detection failed",
+                    error=sig.stderr[-1200:],
+                )
+                report.add(
+                    "frozen_frames",
+                    FAIL,
+                    "Signal detection failed",
+                    error=sig.stderr[-1200:],
+                )
             else:
                 black = [
                     i
@@ -723,7 +781,13 @@ def assess(
                 report.add("audio_stream", state, "No audio stream")
                 report.add("audio_levels", state, "No audio to analyze")
                 report.add("audio_silence", state, "No audio to analyze")
-                report.add("audio_video_alignment", state, "No audio to compare against video timeline")
+                report.add("audio_opening", state, "No audio to analyze")
+                report.add("audio_dead_air", state, "No audio to analyze")
+                report.add(
+                    "audio_video_alignment",
+                    state,
+                    "No audio to compare against video timeline",
+                )
             elif len(audio_streams) > 1:
                 report.add(
                     "audio_stream",
@@ -743,6 +807,21 @@ def assess(
                     channels=a.get("channels"),
                     sample_rate=a.get("sample_rate"),
                 )
+                metrics = measure_opening(
+                    path,
+                    Fraction(frames["first_pts"]) * Fraction(frames["time_base"]),
+                    Fraction(frames["exact_duration"]),
+                    a.get("channels"),
+                    cfg.timeout,
+                )
+                opening, dead_air = evaluate_opening(
+                    metrics,
+                    frames["first_frame_seconds"],
+                    video_hash,
+                    cfg.opening_quiet_override,
+                )
+                report.checks["audio_opening"] = opening
+                report.checks["audio_dead_air"] = dead_air
                 af = f"asetpts=PTS-STARTPTS,silencedetect=n={cfg.silence_noise_db}dB:d={cfg.silence_min},astats=metadata=0:reset=0"
                 snd = _run(
                     [
@@ -767,10 +846,16 @@ def assess(
                 )
                 if snd.returncode:
                     report.add(
-                        "audio_levels", FAIL, "Audio signal analysis failed", error=snd.stderr[-1200:]
+                        "audio_levels",
+                        FAIL,
+                        "Audio signal analysis failed",
+                        error=snd.stderr[-1200:],
                     )
                     report.add(
-                        "audio_silence", FAIL, "Audio signal analysis failed", error=snd.stderr[-1200:]
+                        "audio_silence",
+                        FAIL,
+                        "Audio signal analysis failed",
+                        error=snd.stderr[-1200:],
                     )
                     report.add("audio_video_alignment", FAIL, "Audio signal analysis failed")
                 else:
@@ -832,8 +917,19 @@ def assess(
                             decoded_audio_duration_seconds=decoded_audio_duration,
                             tolerance_seconds=tolerated,
                         )
-            _vmaf(report, path, Path(reference).resolve() if reference is not None else None, cfg)
-        except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
+            _vmaf(
+                report,
+                path,
+                Path(reference).resolve() if reference is not None else None,
+                cfg,
+            )
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            subprocess.TimeoutExpired,
+        ) as e:
             report.add("media_analysis", FAIL, f"Media analysis could not complete: {e}")
     for name in (
         "frame_count",
@@ -845,6 +941,8 @@ def assess(
         "audio_stream",
         "audio_levels",
         "audio_silence",
+        "audio_opening",
+        "audio_dead_air",
         "audio_video_alignment",
     ):
         if name not in report.checks:
@@ -875,13 +973,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--require-captions", action="store_true")
     parser.add_argument("--require-collision-report", action="store_true")
     parser.add_argument("--allow-no-audio", action="store_true")
+    parser.add_argument("--opening-quiet-sha256")
+    parser.add_argument("--opening-quiet-reason")
+    parser.add_argument("--opening-quiet-until", type=float)
     parser.add_argument("--fail-on-warn", action="store_true")
     parser.add_argument(
-        "--output", type=Path, help="Optional report JSON path; also emits JSON to stdout"
+        "--output",
+        type=Path,
+        help="Optional report JSON path; also emits JSON to stdout",
     )
     args = parser.parse_args(argv)
     try:
+        override_values = (
+            args.opening_quiet_sha256,
+            args.opening_quiet_reason,
+            args.opening_quiet_until,
+        )
+        override = None
+        if any(v is not None for v in override_values):
+            if not all(v is not None for v in override_values):
+                raise ValueError("opening quiet exception needs SHA-256, reason, and time limit")
+            override = QuietOverride(*override_values)
         cfg = Config(
+            opening_quiet_override=override,
             expected_duration=args.expected_duration,
             expected_frames=args.expected_frames,
             expected_size=None if args.any_size else tuple(args.size),
