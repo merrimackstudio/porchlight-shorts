@@ -3,10 +3,9 @@ import json
 import os
 import unittest
 
-import test_ops_dispatcher as fixtures
-
 from porchlight.ops.controller import Controller
 from porchlight.ops.dispatcher import Dispatcher, config_load, write_atomic
+from tests import test_ops_dispatcher as fixtures
 
 
 class ReloadTests(unittest.TestCase):

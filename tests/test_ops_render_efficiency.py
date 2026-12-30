@@ -5,10 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_ops_controller import caps, manifest, receipt
-
 from porchlight.ops.controller import Controller, content_sha
 from porchlight.ops.render_efficiency import _fit, plan
+from tests.test_ops_controller import caps, manifest, receipt
 
 
 class EfficiencyTests(unittest.TestCase):
