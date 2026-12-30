@@ -34,6 +34,12 @@ MODULES = {
     "cinematography_lab": ("Cinematography and shot planning", "Cloud", None),
     "effects_lab": ("Grounded effects and prop dynamics", "Cloud", None),
     "archive_integrity": ("Versioned archive and provenance", "Cloud + VPS", None),
+    "animatic_studio": ("Storyboard and animatic editor", "Cloud + VPS", None),
+    "performance_library": ("Character pose and performance library", "Cloud", None),
+    "shot_review": ("Shot tracking and exact-frame review", "VPS", None),
+    "lighting_compositing": ("Lighting, color and compositing", "Cloud", None),
+    "environment_factory": ("Procedural environments and versioned casting", "Cloud", None),
+    "simulation_cache": ("Deterministic simulation and baked replay", "Cloud", None),
 }
 TABLES = {
     "jobs",

@@ -80,3 +80,18 @@ class DashboardTests(unittest.TestCase):
             ):
                 self.assertEqual(rows[key]["state"], "available")
                 self.assertIsNone(rows[key]["evidence"])
+
+    def test_studio_tools_cards_never_fabricate_operational_state(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = {r["id"]: r for r in status(Path(d))["modules"]}
+            for key in (
+                "animatic_studio",
+                "performance_library",
+                "shot_review",
+                "lighting_compositing",
+                "environment_factory",
+                "simulation_cache",
+            ):
+                self.assertEqual(rows[key]["state"], "available")
+                self.assertIsNone(rows[key]["evidence"])
+                self.assertNotIn("counts", rows[key])
