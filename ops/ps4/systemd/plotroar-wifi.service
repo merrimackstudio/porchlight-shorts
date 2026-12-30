@@ -1,0 +1,10 @@
+[Unit]
+Description=Join locally configured Wi-Fi
+Requires=plotroar-firstboot.service
+After=plotroar-firstboot.service systemd-networkd.service
+[Service]
+ExecStart=/usr/local/sbin/plotroar-wifi
+Restart=on-failure
+RestartSec=15
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh private PlotRoar worker telemetry
+[Timer]
+OnBootSec=15
+OnUnitActiveSec=30
+AccuracySec=2
+Unit=plotroar-ops-collector.service
+[Install]
+WantedBy=timers.target

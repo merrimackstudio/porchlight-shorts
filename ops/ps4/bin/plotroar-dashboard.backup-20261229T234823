@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Local-only PlotRoar dashboard; standard library, no network requests."""
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BASE = Path('/home/plotroar/plotroar-worker/jobs')
+RESET='\033[0m'
+PAL={'header':'\033[1;33m','title':'\033[1;36m','good':'\033[1;32m',
+     'warn':'\033[1;33m','bad':'\033[1;31m','muted':'\033[0;37m','white':'\033[1;37m'}
+running=True
+def stop(*_):
+    global running
+    running=False
+
+def read(path,default=''):
+    try: return Path(path).read_text().strip()
+    except (OSError, ValueError): return default
+
+def safe(value):
+    return ''.join(c if ' ' <= c <= '~' else '?' for c in str(value))
+
+def cpu():
+    nums=list(map(int,read('/proc/stat').splitlines()[0].split()[1:9]))
+    return sum(nums),nums[3]+nums[4]
+
+def temp():
+    for d in sorted(glob.glob('/sys/class/hwmon/hwmon*')):
+        if read(d+'/name')=='k10temp':
+            try: return f'{int(read(d+"/temp1_input"))/1000:.1f} C'
+            except ValueError: pass
+    return 'unavailable'
+
+def mem():
+    data={}
+    for l in read('/proc/meminfo').splitlines():
+        k,sep,v=l.partition(':')
+        if sep:
+            try: data[k]=int(v.split()[0])
+            except (IndexError,ValueError): pass
+    return data.get('MemTotal',0), data.get('MemAvailable',0)
+
+def net():
+    interfaces=[]
+    for iface in sorted(os.listdir('/sys/class/net')):
+        if iface=='lo': continue
+        state=read(f'/sys/class/net/{iface}/operstate','unknown')
+        try:
+            carrier=read(f'/sys/class/net/{iface}/carrier')
+            if carrier=='1': state='up'
+        except OSError: pass
+        interfaces.append((iface,state))
+    return interfaces
+
+def svc(unit):
+    try:
+        return subprocess.run(['systemctl','is-active',unit],capture_output=True,
+                              text=True,timeout=1).stdout.strip() or 'unknown'
+    except (OSError,subprocess.TimeoutExpired): return 'unknown'
+
+def gpu():
+    vendor=read('/sys/class/drm/card0/device/vendor','?')
+    device=read('/sys/class/drm/card0/device/device','?')
+    dr=read('/sys/class/drm/card0/device/uevent')
+    driver=next((s.split('=',1)[1] for s in dr.splitlines() if s.startswith('DRIVER=')),'unknown')
+    node='renderD128' if Path('/dev/dri/renderD128').exists() else 'no render node'
+    return f'{driver} {vendor}:{device} | {node}'
+
+def processes():
+    result={'blender':0,'ffmpeg':0}
+    for ent in os.scandir('/proc'):
+        if ent.name.isdigit():
+            n=read(f'/proc/{ent.name}/comm').lower()
+            if n in result: result[n]+=1
+    return result
+
+def chunks():
+    # A ranged frame directory is counted only when its actual output names
+    # match the numbered range, and each output is non-empty. Presence is
+    # not a media integrity or publication guarantee.
+    out=[]
+    try:
+        for job in list(BASE.iterdir())[:100]:
+            if not job.is_dir(): continue
+            for folder in list(job.iterdir())[:100]:
+                m=re.fullmatch(r'(?:png|frames)-(\d+)-(\d+)',folder.name)
+                if not m or not folder.is_dir(): continue
+                first,last=map(int,m.groups())
+                if not 0<last-first+1<=100000: continue
+                found=set()
+                for f in folder.iterdir():
+                    match=re.fullmatch(r'frame_(\d+)\.png',f.name)
+                    if not match: continue
+                    n=int(match.group(1))
+                    if first<=n<=last:
+                        try:
+                            if f.stat().st_size>0: found.add(n)
+                        except OSError: pass
+                state='local files'
+                try:
+                    status=json.loads((folder/'status.json').read_text())
+                    if status.get('job_id')==job.name and status.get('frame_start')==first and status.get('frame_end')==last:
+                        state=str(status.get('state','unknown'))
+                except (OSError,ValueError,TypeError): pass
+                out.append((folder.stat().st_mtime,job.name,first,last,len(found),state))
+    except OSError: pass
+    return sorted(out,reverse=True)[:2]
+
+def progress(used,total,width=24):
+    val=max(0,min(1,used/total)) if total else 0
+    filled=int(val*width+.5)
+    return '['+'#'*filled+'-'*(width-filled)+']',val*100
+
+def frame(load,plain=False):
+    total,available=mem()
+    disk=shutil.disk_usage('/')
+    mb,mperc=progress(total-available,total)
+    db,dperc=progress(disk.used,disk.total)
+    cb,_=progress(load,100)
+    p=processes()
+    ni=net()
+    tunnel=svc('plotroar-tunnel.service')
+    ssh=svc('plotroar-sshd.service')
+    rows=[]
+    def row(text,style='white'): rows.append((safe(text),style))
+    row('==============================================================','header')
+    row('  P L O T R O A R  /  PS4 RENDER NODE','header')
+    row('  LOCAL CONSOLE   |   3D PRODUCTION MONITOR   |   LIVE','title')
+    row('==============================================================','header')
+    row(f'  {time.strftime("%Y-%m-%d  %H:%M:%S")}  |  {os.uname().nodename}','muted')
+    row('')
+    row('  SYSTEM TELEMETRY','title')
+    row(f'  CPU   {cb}  {load:5.1f}%  / {os.cpu_count()} cores')
+    row(f'  RAM   {mb}  {mperc:5.1f}%  {(total-available)/1048576:.1f}/{total/1048576:.1f} GiB')
+    row(f'  DISK  {db}  {dperc:5.1f}%  {disk.used/1073741824:.1f}/{disk.total/1073741824:.1f} GiB')
+    t=temp()
+    row(f'  CPU SENSOR  {t}','warn' if t!='unavailable' and float(t.split()[0])>=80 else 'good' if t!='unavailable' else 'muted')
+    row('')
+    row('  CONNECTIVITY & GRAPHICS','title')
+    row('  LINK        '+'  |  '.join(f'{n}: {s.upper()}' for n,s in ni),'good' if any(s=='up' for _,s in ni) else 'warn')
+    row(f'  TUNNEL      {tunnel.upper()}  |  PRIVATE SSH: {ssh.upper()}','good' if tunnel==ssh=='active' else 'warn')
+    row(f'  GPU         {gpu()}')
+    row(f'  HDMI        {read("/sys/class/drm/card0-HDMI-A-1/status","unknown").upper()}','muted')
+    row('')
+    row('  RENDER ENGINE','title')
+    row(f'  BLENDER     {"INSTALLED" if shutil.which("blender") else "NOT FOUND"}  |  {p["blender"]} process(es)')
+    row(f'  FFMPEG      {"INSTALLED" if shutil.which("ffmpeg") else "NOT FOUND"}  |  {p["ffmpeg"]} process(es)')
+    row('  WORKER      '+('ENGINE ACTIVE' if any(p.values()) else 'NO BLENDER/FFMPEG PROCESS DETECTED'),'good' if any(p.values()) else 'muted')
+    jobs=chunks()
+    if jobs:
+        for _,name,first,last,count,state in jobs:
+            n=last-first+1
+            b,pc=progress(count,n,16)
+            row(f'  FRAMES      {name}  {first}-{last} | {state.upper()}','title')
+            row(f'              {b} {count}/{n} output files ({pc:.0f}%)','good' if count==n else 'warn')
+    else: row('  FRAMES      No numbered render chunks present','muted')
+    row('  (File count reflects local output, not final video validation.)','muted')
+    row('')
+    row('  REFRESH 3s   |   Ctrl+C returns to local shell','muted')
+    if plain: return '\n'.join(s for s,_ in rows)
+    width,height=shutil.get_terminal_size((80,32))
+    # Keep screen inside terminal boundaries; compact footer first if small.
+    if height<len(rows):
+        rows=[x for x in rows if x[0]]
+    if height<len(rows):
+        rows=rows[:max(1,height-1)]
+    return '\033[H'+'\n'.join(PAL.get(style,'')+s[:max(1,width-1)].ljust(max(1,width-1))+RESET for s,style in rows)+'\033[J'
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument('--once',action='store_true')
+    p.add_argument('--plain',action='store_true')
+    args=p.parse_args()
+    prev=cpu()
+    if args.once:
+        time.sleep(.15)
+        now=cpu()
+        dt=now[0]-prev[0]
+        print(frame(100*(1-(now[1]-prev[1])/dt) if dt>0 else 0,plain=args.plain))
+        return
+    if not sys.stdout.isatty() or os.ttyname(sys.stdout.fileno())!='/dev/tty1':
+        p.error('interactive dashboard is local tty1 only; use --once --plain elsewhere')
+    signal.signal(signal.SIGINT,stop)
+    signal.signal(signal.SIGTERM,stop)
+    try:
+        sys.stdout.write('\033[2J\033[?25l')
+        while running:
+            now=cpu()
+            delta=now[0]-prev[0]
+            load=100*(1-(now[1]-prev[1])/delta) if delta>0 else 0
+            prev=now
+            sys.stdout.write(frame(max(0,min(100,load))))
+            sys.stdout.flush()
+            time.sleep(3)
+    finally:
+        sys.stdout.write('\033[0m\033[?25h\033[2J\033[H')
+        sys.stdout.flush()
+
+if __name__=='__main__': main()
+

@@ -1,0 +1,10 @@
+[Unit]
+Description=Enforce PlotRoar raw API analytics 30-day retention
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/plotroar-ops/releases/core-v2/plotroar-operations
+ExecStart=/usr/bin/python3 -B -m porchlight.ops.analytics_ops --db /home/ubuntu/plotroar-ops/state/analytics.sqlite purge
+Nice=10
+UMask=0077
