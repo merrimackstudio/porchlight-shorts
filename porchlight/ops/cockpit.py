@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import control, dashboard, shot_review, shot_review_web
+from . import control, dashboard, shot_review, shot_review_web, studio_web, video_library
 from .controller import Controller, require
 
 BODY_LIMIT = 8192
@@ -37,7 +37,7 @@ def unique_json(data):
 def validate_config(c):
     require(
         isinstance(c, dict)
-        and set(c) - {"shot_review"}
+        and set(c) - {"shot_review", "autonomous"}
         == {
             "schema",
             "enabled",
@@ -92,6 +92,17 @@ def validate_config(c):
             "absolute local path required",
         )
     shot_review_web.validate_config(c.get("shot_review"), c["operators"])
+    auto = c.get("autonomous")
+    if auto is not None:
+        require(isinstance(auto, dict), "autonomous config must be object")
+        for k, v in auto.items():
+            require(
+                k in ("library_db", "prompt_db", "reliability_db")
+                and isinstance(v, str)
+                and Path(v).is_absolute()
+                and ".." not in Path(v).parts,
+                "invalid autonomous path",
+            )
     return c
 
 
@@ -329,18 +340,65 @@ def create_server(cfg, port=11222, clock=time.time):
             self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
             policy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'"
             if nonce:
-                policy += f"; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'"
+                policy += f"; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; media-src 'self'"
             self.send_header("Content-Security-Policy", policy)
             self.end_headers()
             self.wfile.write(data)
+
+        def stream_video(self, video_id, download=False):
+            paths = studio_web.db_paths(cfg)
+            target = video_library.resolve_video_path(
+                cfg["dashboard_state"], paths["library_db"], video_id
+            )
+            if target is None:
+                return self.respond(404, {"error": "Video not found"})
+            size = target.stat().st_size
+            rng = self.one("Range")
+            try:
+                parsed = video_library.parse_range(rng, size)
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            start, end = parsed if parsed else (0, size - 1)
+            length = max(0, end - start + 1)
+            self.send_response(206 if parsed else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            if parsed:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            if download:
+                safe_name = re.sub(r"[^A-Za-z0-9._\-]", "_", target.name)
+                self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.end_headers()
+            with target.open("rb") as f:
+                f.seek(start)
+                rem = length
+                while rem > 0:
+                    chunk = f.read(min(65536, rem))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    rem -= len(chunk)
 
         def do_GET(self):
             actor = self.actor()
             if not actor:
                 return self.respond(403, {"error": "Forbidden"})
-            if self.path == "/":
+            parsed_url = urlsplit(self.path)
+            path = parsed_url.path
+            if path == "/":
                 nonce = secrets.token_urlsafe(24)
-                page = HTML
+                page = HTML.replace(
+                    "<section><h2>Worker telemetry</h2>",
+                    '<section class="card"><h2>Autonomous Studio</h2><p class="muted">Private review video library and priority story prompt queue.</p><div class="actions"><a class="badge" href="/library">Open Video Library</a><a class="badge" href="/prompt-studio">Open Prompt Studio</a></div></section><section><h2>Worker telemetry</h2>',
+                    1,
+                )
                 if shot_review_web.allowed(review_cfg, actor):
                     page = page.replace(
                         "<section><h2>Worker telemetry</h2>",
@@ -350,6 +408,49 @@ def create_server(cfg, port=11222, clock=time.time):
                 return self.respond(
                     200, page.replace("{NONCE}", nonce).encode(), "text/html; charset=utf-8", nonce
                 )
+            if path == "/library":
+                nonce = secrets.token_urlsafe(24)
+                return self.respond(
+                    200,
+                    studio_web.LIBRARY_HTML.replace("{NONCE}", nonce).encode(),
+                    "text/html; charset=utf-8",
+                    nonce,
+                )
+            if path == "/api/library":
+                try:
+                    return self.respond(
+                        200,
+                        {
+                            "operator": actor,
+                            "csrf": csrf.issue(actor, cfg["origin"]),
+                            "library": studio_web.library_projection(cfg, now=clock()),
+                        },
+                    )
+                except (OSError, ValueError, sqlite3.Error, TypeError, KeyError):
+                    return self.respond(503, {"error": "Video library unavailable"})
+            if path.startswith("/api/library/video/"):
+                vid = path[len("/api/library/video/") :]
+                return self.stream_video(vid, download=("download=1" in parsed_url.query))
+            if path == "/prompt-studio":
+                nonce = secrets.token_urlsafe(24)
+                return self.respond(
+                    200,
+                    studio_web.PROMPT_STUDIO_HTML.replace("{NONCE}", nonce).encode(),
+                    "text/html; charset=utf-8",
+                    nonce,
+                )
+            if path == "/api/prompts":
+                try:
+                    return self.respond(
+                        200,
+                        {
+                            "operator": actor,
+                            "csrf": csrf.issue(actor, cfg["origin"]),
+                            "studio": studio_web.prompts_projection(cfg, now=clock()),
+                        },
+                    )
+                except (OSError, ValueError, sqlite3.Error, TypeError, KeyError):
+                    return self.respond(503, {"error": "Prompt studio unavailable"})
             if self.path in ("/shot-review", "/api/shot-review"):
                 if review_cfg is None:
                     return self.respond(404, {"error": "Not found"})
@@ -390,7 +491,12 @@ def create_server(cfg, port=11222, clock=time.time):
             actor = self.actor(True)
             if not actor or not csrf.verify(self.one("X-PlotRoar-CSRF"), actor, cfg["origin"]):
                 return self.respond(403, {"error": "Forbidden"})
-            if self.path not in ("/api/control", "/api/shot-review"):
+            if self.path not in (
+                "/api/control",
+                "/api/shot-review",
+                "/api/library/review",
+                "/api/prompts",
+            ):
                 return self.respond(404, {"error": "Not found"})
             if self.path == "/api/shot-review":
                 if review_cfg is None:
@@ -418,6 +524,12 @@ def create_server(cfg, port=11222, clock=time.time):
                 r = unique_json(data)
                 if self.path == "/api/shot-review":
                     return self.respond(200, shot_review_web.apply(review_cfg, actor, r, now=clock()))
+                if self.path == "/api/library/review":
+                    return self.respond(
+                        200, studio_web.handle_library_review(cfg, actor, r, now=clock())
+                    )
+                if self.path == "/api/prompts":
+                    return self.respond(200, studio_web.handle_prompt_post(cfg, actor, r, now=clock()))
                 # Typed plans reference exact known ledger job/source when available;
                 # hash-only media requests are still explicitly pending review.
                 control.validate_request(r)
