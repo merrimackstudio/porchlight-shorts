@@ -1,0 +1,15 @@
+[Unit]
+Description=PlotRoar private dispatch controller
+After=network.target plotroar-ops-collector.service
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/plotroar-ops/releases/core-v2/plotroar-operations
+ExecStart=/usr/bin/python3 -B -m porchlight.ops.dispatcher --config /home/ubuntu/plotroar-ops/state/dispatcher.json --enable --daemon
+Nice=5
+UMask=0077
+Restart=on-failure
+RestartSec=15
+KillMode=process
+TimeoutStopSec=30
+[Install]
+WantedBy=multi-user.target

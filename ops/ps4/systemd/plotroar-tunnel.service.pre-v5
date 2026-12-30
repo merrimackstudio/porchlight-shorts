@@ -1,0 +1,11 @@
+[Unit]
+Description=Private PS4-to-VPS management connection
+Requires=plotroar-firstboot.service
+After=plotroar-firstboot.service ssh.service network.target plotroar-wifi.service
+Wants=ssh.service plotroar-wifi.service
+[Service]
+ExecStart=/usr/bin/ssh -N -T -i /etc/plotroar/tunnel.key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/plotroar/known_hosts -o GlobalKnownHostsFile=/dev/null -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -R 127.0.0.1:18122:127.0.0.1:22 ps4tunnel@REPLACE_WITH_VPS_HOST
+Restart=always
+RestartSec=15
+[Install]
+WantedBy=multi-user.target

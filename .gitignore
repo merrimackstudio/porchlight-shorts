@@ -19,3 +19,6 @@ runs/
 *.webm
 *.safetensors
 .DS_Store
+
+# Private story-specific production scripts (kept on FrostWatch backup only)
+ops/productions/

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+root="$(cd "$(dirname "$0")" && pwd)"
+export LD_LIBRARY_PATH="$root/mesa/usr/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export __EGL_VENDOR_LIBRARY_FILENAMES="$root/mesa/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+export GLCONTEXT_LINUX_LIBEGL="$root/mesa/usr/lib/aarch64-linux-gnu/libEGL.so.1"
+export LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+export PYTHONPATH="$root/src"
+exec 9>"$root/worker.lock"
+flock -n 9 || { echo "A render is already running" >&2; exit 73; }
+if [[ "${1:-}" = "--smoke" ]]; then
+  cd "$root"
+  exec nice -n 12 timeout 180 "$root/.venv/bin/python" benchmark.py
+fi
+job_id="${1:-}"
+[[ "$job_id" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Usage: run-lane JOB_ID [review|production]" >&2; exit 64; }
+job="$root/jobs/$job_id"
+[[ -d "$job" && -f "$job/render.py" && -f "$job/segments_source.json" ]] || { echo "Missing approved local job assets" >&2; exit 66; }
+"$root/.venv/bin/python" - "$job" <<'PY'
+import sys,json,re,pathlib
+p=pathlib.Path(sys.argv[1]); rows=json.loads((p/"segments_source.json").read_text())
+roles={r["who"] for r in rows}
+assert roles and all(re.fullmatch(r"[a-zA-Z0-9_-]{1,32}",x) and (p/(x+".mp3")).is_file() for x in roles), "Missing approved voice assets"
+assert (p/"job-manifest.json").is_file(), "Missing private job manifest"
+manifest=json.loads((p/"job-manifest.json").read_text())
+assert manifest.get("state")!="rejected", "Creator rejected this story"
+assert not manifest.get("release",{}).get("approved",False), "Rendering and publishing must remain separate"
+import subprocess
+head=subprocess.check_output(["git","-C",str(p.parents[1]/"src"),"rev-parse","HEAD"],text=True).strip()
+assert manifest.get("source_commit")==head, "Source revision mismatch; use the recorded snapshot"
+PY
+profile="${2:-review}"
+case "$profile" in
+  review) export WIDTH=360 FPS=24 WORKERS=2 ;;
+  production) export WIDTH=1080 FPS=24 WORKERS=3 ;;
+  *) echo "Unknown profile" >&2; exit 64 ;;
+esac
+[[ "$(free -m | awk '/^Mem:/ {print $7}')" -ge 2048 ]] || { echo "Insufficient available RAM" >&2; exit 75; }
+[[ "$(df -Pm "$job" | awk 'END{print $4}')" -ge 2048 ]] || { echo "Insufficient storage" >&2; exit 75; }
+cd "$job"
+printf 'repo=%s\nprofile=%s\nworkers=%s\nstarted=%s\n' "$(git -C "$root/src" rev-parse HEAD)" "$profile" "$WORKERS" "$(date -u +%FT%TZ)" > lane-run.txt
+setsid nice -n 12 timeout 1800 "$root/.venv/bin/python" -u render.py &
+child=$!
+cleanup(){ kill -TERM -- "-$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; }
+trap 'cleanup; exit 130' INT TERM HUP
+wait "$child"
+trap - INT TERM HUP
+mapfile -t masters < <(find "$job" -maxdepth 1 -type f -name '*Master.mp4')
+[[ ${#masters[@]} == 1 ]] || { echo "Expected exactly one private master" >&2; exit 74; }
+ffmpeg -v error -i "${masters[0]}" -f null -
+ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate -of json "${masters[0]}" | "$root/.venv/bin/python" -c 'import json,os,sys; s=json.load(sys.stdin)["streams"]; v=next(x for x in s if x.get("codec_name")=="h264"); assert v["width"]==int(os.environ["WIDTH"]) and v["height"]==int(os.environ["WIDTH"])*16//9; assert v.get("r_frame_rate")==os.environ["FPS"]+"/1"; assert any(x.get("codec_name")=="aac" for x in s)'
+printf 'finished=%s\n' "$(date -u +%FT%TZ)" >> lane-run.txt
+

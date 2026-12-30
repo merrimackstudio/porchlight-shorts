@@ -1,0 +1,10 @@
+[Unit]
+Description=PlotRoar read-only worker telemetry collection
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ubuntu/plotroar-ops/releases/core-v2/plotroar-operations
+ExecStart=/usr/bin/python3 -B -m porchlight.ops.render_status collect --root /home/ubuntu/porchlight-render-lane/jobs --output /home/ubuntu/plotroar-ops/state/worker-status.json --remote-argv-json /home/ubuntu/plotroar-ops/state/remote-status-argv.json
+Nice=10
+TimeoutStartSec=28
+UMask=0077
+StandardOutput=null

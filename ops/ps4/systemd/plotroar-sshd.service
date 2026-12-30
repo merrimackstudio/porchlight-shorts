@@ -1,0 +1,16 @@
+[Unit]
+Description=PlotRoar private loopback SSH daemon
+Requires=plotroar-firstboot.service
+After=plotroar-firstboot.service
+Before=plotroar-tunnel.service
+Conflicts=ssh.service ssh.socket
+[Service]
+Type=simple
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755
+ExecStartPre=/usr/sbin/sshd -t -f /etc/ssh/plotroar-sshd.conf
+ExecStart=/usr/sbin/sshd -D -e -f /etc/ssh/plotroar-sshd.conf
+Restart=on-failure
+RestartSec=10
+[Install]
+WantedBy=multi-user.target

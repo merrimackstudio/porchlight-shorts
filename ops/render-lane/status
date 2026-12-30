@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")" && pwd)"
+printf 'Repo: '; git -C "$root/src" rev-parse HEAD
+echo 'Resources:'; free -m; df -h "$root"
+echo 'Private render jobs:'
+for d in "$root/jobs"/*/; do
+  [[ -d "$d" ]] || continue
+  printf '%s: ' "$(basename "$d")"
+  if [[ -f "$d/audit.json" ]]; then echo "rendered, review required"; elif [[ -f "$d/lane-run.txt" ]]; then echo "started (check status)"; else echo "prepared"; fi
+  find "$d" -maxdepth 1 -name 'part_*.mp4' | wc -l | awk '{print "  frame chunks present: "$1}'
+done
+echo 'Transfer budget:'
+[[ ! -f "$root/transfer-budget.json" ]] || cat "$root/transfer-budget.json"
+

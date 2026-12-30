@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""PlotRoar: audited, local-only manifest renderer (Linux Python 3.10+)."""
+import argparse, datetime, fcntl, hashlib, json, os, re, shutil, signal, socket
+import subprocess, sys, time
+from pathlib import Path
+
+VERSION=1
+SAFE=re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$')
+ENGINES={'CYCLES','BLENDER_EEVEE','BLENDER_EEVEE_NEXT','BLENDER_WORKBENCH'}
+HEX=re.compile(r'^[a-f0-9]{64}$')
+PROBE=r'''
+import bpy,json
+s=bpy.context.scene
+print("PLOTROAR_SETTINGS="+json.dumps({
+    "blender":bpy.app.version_string.split()[0],
+    "engine":s.render.engine,
+    "width":s.render.resolution_x,"height":s.render.resolution_y,
+    "resolution_percent":s.render.resolution_percentage,
+    "fps":s.render.fps,"fps_base":s.render.fps_base,
+    "frame_start":s.frame_start,"frame_end":s.frame_end,"frame_step":s.frame_step,
+    "format":s.render.image_settings.file_format,
+    "color_mode":s.render.image_settings.color_mode,
+    "color_depth":s.render.image_settings.color_depth,
+    "view_transform":s.view_settings.view_transform,
+    "camera":s.camera.name if s.camera else None,
+    "cycles_device":s.cycles.device if s.render.engine=="CYCLES" else None,
+    "samples":s.cycles.samples if s.render.engine=="CYCLES" else
+             (getattr(s.eevee,"taa_render_samples",None) if hasattr(s,"eevee") else None)
+},sort_keys=True))
+'''
+def utc(): return datetime.datetime.now(datetime.timezone.utc).isoformat()
+def require(ok,msg):
+    if not ok: raise ValueError(msg)
+def digest(p):
+    h=hashlib.sha256()
+    with open(p,'rb') as f:
+        for b in iter(lambda:f.read(1024*1024),b''): h.update(b)
+    return h.hexdigest()
+def canonical(obj): return json.dumps(obj,sort_keys=True,separators=(',',':')).encode()
+def snapshot(path,obj):
+    # replace our own status only; never overwrite an existing output chunk.
+    tmp=path.with_name('.'+path.name+'.tmp')
+    with open(tmp,'w') as f:
+        json.dump(obj,f,indent=2,sort_keys=True); f.write('\n'); f.flush(); os.fsync(f.fileno())
+    os.replace(tmp,path)
+def read_json(p):
+    with open(p) as f: return json.load(f)
+def validate(m,worker,first,last):
+    require(m.get('schema')==VERSION,'unknown manifest schema')
+    require(isinstance(m.get('job_id'),str) and SAFE.fullmatch(m['job_id']),'invalid job_id')
+    require(isinstance(m.get('input_sha256'),str) and HEX.fullmatch(m['input_sha256']),'invalid blend SHA256')
+    s=m.get('settings')
+    require(isinstance(s,dict),'missing renderer settings')
+    expected={'blender','engine','width','height','resolution_percent','fps','fps_base',
+              'frame_start','frame_end','frame_step','format','color_mode','color_depth',
+              'view_transform','camera','cycles_device','samples'}
+    require(set(s)==expected,'settings key mismatch')
+    require(s['engine'] in ENGINES and s['format']=='PNG','unsupported engine or non-PNG scene')
+    require(s['frame_step']==1 and s['camera'],'scene must have camera and contiguous frame step')
+    require(all(type(s[k]) is int and s[k]>0 for k in ('width','height','resolution_percent','fps')) and s['fps_base']>0,'invalid output dimensions/fps')
+    require(1<=s['frame_start']<=s['frame_end']<=9999,'scene frame range unsupported')
+    segments=m.get('segments')
+    require(isinstance(segments,list) and segments,'missing assignments')
+    ranges=[]
+    for i in segments:
+        require(isinstance(i,dict) and set(i)=={'worker','start','end'},'malformed assignment')
+        require(isinstance(i['worker'],str) and SAFE.fullmatch(i['worker']),'invalid worker')
+        a,b=i['start'],i['end']
+        require(type(a) is int and type(b) is int and s['frame_start']<=a<=b<=s['frame_end'],'assignment outside scene')
+        ranges.append((a,b,i['worker']))
+    ranges.sort()
+    for l,r in zip(ranges,ranges[1:]): require(l[1]<r[0],'overlapping manifest assignments')
+    require((first,last,worker) in ranges,'exact worker/range not authorized by manifest')
+    return s
+def active_engines():
+    engines=[]
+    for path in Path('/proc').glob('[0-9]*/comm'):
+        try:
+            n=path.read_text().strip().lower()
+            if n in {'blender','ffmpeg','ffprobe'}: engines.append((path.parent.name,n))
+        except OSError: pass
+    return engines
+def temperature():
+    readings=[]
+    for d in Path('/sys/class/hwmon').glob('hwmon*'):
+        try:
+            if (d/'name').read_text().strip() in {'k10temp','ps4_fan'}:
+                readings.append(int((d/'temp1_input').read_text().strip())/1000)
+        except (OSError,ValueError): pass
+    return max(readings) if readings else None
+def thermal(limit):
+    t=temperature()
+    require(t is not None,'PS4 thermal sensor unavailable')
+    require(t<limit,f'PS4 temperature {t:.1f} C at/above {limit:.1f} C; stopping owned job only')
+    return t
+def scene_settings(blender,blend):
+    r=subprocess.run([blender,'-b','--disable-autoexec',str(blend),'--python-expr',PROBE],
+                     capture_output=True,text=True,timeout=90,check=True)
+    lines=[line for line in r.stdout.splitlines() if line.startswith('PLOTROAR_SETTINGS=')]
+    require(len(lines)==1,'could not verify scene settings')
+    return json.loads(lines[0].split('=',1)[1])
+def frames(folder,first,last):
+    return [folder/f'frame_{n:04d}.png' for n in range(first,last+1)]
+def readback(existing,first,last,job):
+    # Legacy png-range and manifest-run frame directories are also protected.
+    for d in job.iterdir():
+        match=re.fullmatch(r'(?:png|frames)-(\d+)-(\d+)',d.name)
+        if match:
+            a,b=map(int,match.groups())
+            require(last<a or first>b,f'overlap with existing range {a}-{b}: {d.name}')
+    for p in existing:
+        require(not p.exists(),f'output already exists: {p}')
+def run_checked(cmd,log,guard=None,status_cb=None):
+    with open(log,'xb') as f:
+        proc=subprocess.Popen(cmd,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
+        try:
+            while proc.poll() is None:
+                if guard: guard()
+                if status_cb: status_cb()
+                time.sleep(2)
+            if proc.returncode!=0: raise RuntimeError(f'command exit {proc.returncode}; see {log.name}')
+        except BaseException:
+            # Never signal any unrelated process; process group belongs to this child.
+            if proc.poll() is None:
+                os.killpg(proc.pid,signal.SIGTERM)
+                try: proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid,signal.SIGKILL); proc.wait()
+            raise
+def verify_images(ffprobe,ffmpeg,folder,first,last,s,guard):
+    files=frames(folder,first,last)
+    actual={p.name for p in folder.glob('frame_*.png')}
+    require(actual=={p.name for p in files},'frame names/range are not exact')
+    for p in files:
+        require(p.is_file() and p.stat().st_size>8,'missing/empty frame')
+        with open(p,'rb') as f: require(f.read(8)==b'\x89PNG\r\n\x1a\n','bad PNG signature')
+    fps=str(s['fps']/s['fps_base'])
+    src=['-f','image2','-framerate',fps,'-start_number',str(first),'-i',str(folder/'frame_%04d.png')]
+    probe=subprocess.run([ffprobe,'-v','error',*src,'-count_frames','-select_streams','v:0',
+                          '-show_entries','stream=width,height,nb_read_frames,codec_name',
+                          '-of','json'],capture_output=True,text=True,check=True,timeout=180)
+    streams=json.loads(probe.stdout).get('streams',[])
+    require(len(streams)==1,'expected a single image video stream')
+    info=streams[0]
+    require(info['codec_name']=='png','unexpected codec')
+    require(int(info['nb_read_frames'])==last-first+1,'ffprobe frame count mismatch')
+    require((info['width'],info['height'])==(s['width']*s['resolution_percent']//100,s['height']*s['resolution_percent']//100),'render dimension mismatch')
+    run_checked([ffmpeg,'-nostdin','-hide_banner','-v','error','-xerror',*src,'-f','null','-'],folder/'decode.log',guard)
+    outputs=[{'frame':n,'name':p.name,'bytes':p.stat().st_size,'sha256':digest(p)}
+             for n,p in zip(range(first,last+1),files)]
+    return info,outputs
+def main():
+    parser=argparse.ArgumentParser()
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--inspect',type=Path)
+    mode.add_argument('--manifest',type=Path)
+    parser.add_argument('--blend',type=Path)
+    parser.add_argument('--worker')
+    parser.add_argument('--first',type=int)
+    parser.add_argument('--last',type=int)
+    parser.add_argument('--root',type=Path)
+    parser.add_argument('--dry-run',action='store_true')
+    parser.add_argument('--thermal-limit',type=float,default=80)
+    a=parser.parse_args()
+    blender=shutil.which('blender'); ffmpeg=shutil.which('ffmpeg'); ffprobe=shutil.which('ffprobe')
+    require(blender,'Blender missing')
+    if a.inspect:
+        require(not active_engines(),'render process already active; inspect later')
+        path=a.inspect.resolve(strict=True)
+        print(json.dumps({'input_sha256':digest(path),'settings':scene_settings(blender,path)},indent=2))
+        return 0
+    require(all(v is not None for v in [a.blend,a.worker,a.first,a.last,a.root]),'missing run arguments')
+    require(ffmpeg and ffprobe,'FFmpeg/ffprobe required')
+    require(60<=a.thermal_limit<=80,'PS4 safety threshold must be in [60,80] C')
+    m=read_json(a.manifest)
+    s=validate(m,a.worker,a.first,a.last)
+    ps4=socket.gethostname()=='plotroar-ps4'
+    require(not ps4 or a.worker=='ps4','PS4 must be named ps4 in manifest')
+    guard=(lambda:thermal(a.thermal_limit)) if ps4 else None
+    if guard: guard()
+    root=a.root.resolve()
+    blend=a.blend.resolve(strict=True)
+    require(blend.is_file() and blend.suffix.lower()=='.blend','expected exact .blend file')
+    require(digest(blend)==m['input_sha256'],'input SHA256 mismatch')
+    require(not active_engines(),f'existing render/encoder process: {active_engines()}')
+    current=scene_settings(blender,blend)
+    require(current==s,'Blender scene settings or version differ from manifest')
+    job=root/m['job_id']
+    folder=job/f'frames-{a.first:04d}-{a.last:04d}'
+    if job.exists(): readback([folder],a.first,a.last,job)
+    manifest_sha=hashlib.sha256(canonical(m)).hexdigest()
+    if a.dry_run:
+        print(json.dumps({'state':'dry-run passed','manifest_sha256':manifest_sha,
+                          'settings':current,'worker':a.worker,'frame_range':[a.first,a.last],
+                          'thermal_c':temperature() if ps4 else None,'destination':str(folder)},indent=2))
+        return 0
+    root.mkdir(parents=True,exist_ok=True)
+    lockpath=root/'.plotroar-worker.lock'
+    with open(lockpath,'a+',encoding='utf8') as lock:
+        try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError: raise RuntimeError('another managed job holds the worker lock')
+        require(not active_engines(),'existing render/encoder detected under lock')
+        if guard: guard()
+        job.mkdir(exist_ok=True)
+        readback([folder],a.first,a.last,job)
+        folder.mkdir(mode=0o750)
+        stat={'schema':VERSION,'job_id':m['job_id'],'worker':a.worker,'host':socket.gethostname(),
+              'manifest_sha256':manifest_sha,'input_sha256':m['input_sha256'],'settings':s,
+              'frame_start':a.first,'frame_end':a.last,'started_at':utc(),'state':'rendering'}
+        def update():
+            stat['frames_present']=sum(p.is_file() and p.stat().st_size>0 for p in frames(folder,a.first,a.last))
+            stat['updated_at']=utc()
+            if ps4: stat['temperature_c']=temperature()
+            snapshot(folder/'status.json',stat)
+        try:
+            update()
+            cmd=[blender,'-b','--disable-autoexec',str(blend),'-o',str(folder/'frame_####'),
+                 '-F','PNG','-x','1','-s',str(a.first),'-e',str(a.last),'-a']
+            run_checked(cmd,folder/'render.log',guard,update)
+            stat['state']='validating'; update()
+            info,outputs=verify_images(ffprobe,ffmpeg,folder,a.first,a.last,s,guard)
+            require(digest(blend)==m['input_sha256'],'input changed during job')
+            stat.update(state='validated',ffprobe=info,outputs=outputs,finished_at=utc())
+            update()
+            print(json.dumps({'state':'validated','status':str(folder/'status.json'),'frames':len(outputs)}))
+            return 0
+        except BaseException as exc:
+            stat.update(state='failed',error=str(exc)[:500],finished_at=utc())
+            update()
+            raise
+if __name__=='__main__':
+    try: sys.exit(main())
+    except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as e:
+        print('ERROR:',e,file=sys.stderr); sys.exit(2)
+
