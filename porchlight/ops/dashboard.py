@@ -24,6 +24,11 @@ MODULES = {
     "thumbnail_lab": ("Thumbnail lab", "Cloud + VPS", None),
     "localization": ("Localization review", "Cloud", None),
     "recovery_finance": ("Recovery and financial guard", "VPS + Cloud", None),
+    "motion_rig_lab": ("Reusable motion rig lab", "Cloud", None),
+    "scene_layout_lab": ("Scene layout and set audit", "Cloud", None),
+    "dialogue_mix_lab": ("Dialogue and Foley mix lab", "Cloud + VPS", None),
+    "render_efficiency": ("Render budget and cache planning", "VPS + Cloud", None),
+    "film_assembly": ("Verified frame assembly", "Cloud + VPS", None),
 }
 TABLES = {
     "jobs",

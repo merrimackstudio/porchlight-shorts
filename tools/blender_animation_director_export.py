@@ -9,12 +9,13 @@ import argparse
 import hashlib
 import itertools
 import json
+import math
 import sys
 from pathlib import Path
 
 import bpy
 from bpy_extras.object_utils import world_to_camera_view
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 from mathutils.bvhtree import BVHTree
 
 SCHEMA = "plotroar-animation-evidence-v1"
@@ -73,9 +74,10 @@ def sha(path):
 
 
 class Frame:
-    def __init__(self, scene, config):
+    def __init__(self, scene, config, previous=None):
         self.scene = scene
         self.config = config
+        self.previous = previous or {}
         self.graph = bpy.context.evaluated_depsgraph_get()
         self.scale = scene.unit_settings.scale_length
         if self.scale <= 0:
@@ -88,6 +90,135 @@ class Frame:
         if ob is None:
             raise ValueError(f"Object not in active scene: {name}")
         return ob.evaluated_get(self.graph)
+
+    def constraint_owner(self, prop, cfg, shot, row):
+        """Resolve actual Child Of constraints; never infer owner from proximity."""
+        ob = self.obj(cfg["object"])
+        detail = {
+            "status": "UNKNOWN",
+            "position_m": self.metres(ob.matrix_world.translation),
+            "rotation_wxyz": list(ob.matrix_world.to_quaternion().normalized()),
+            "scale": list(ob.matrix_world.to_scale()),
+            "constraints": [],
+        }
+        row.setdefault("prop_handoffs", {})[prop] = detail
+        if ob.parent is not None:
+            raise ValueError("Constraint ownership requires an unparented prop")
+        if cfg["mesh"] != cfg["object"] or ob.type != "MESH":
+            raise ValueError(
+                "Constraint ownership currently requires the exact prop mesh as its constrained object"
+            )
+        limits = tuple(
+            float(cfg[k]) for k in ("max_transition_m", "max_transition_rad", "max_transition_scale")
+        )
+        if not all(math.isfinite(k) and k >= 0 for k in limits):
+            raise ValueError("Invalid transition limits")
+        configured = cfg["constraint_map"]
+        if not configured or not isinstance(configured, dict):
+            raise ValueError("Missing explicit constraint map")
+        actual_names = {c.name for c in ob.constraints}
+        if not set(configured) <= actual_names:
+            raise ValueError("Configured Child Of constraint is absent")
+        active = []
+        for c in ob.constraints:
+            influence = float(c.influence)
+            weight = 0.0 if c.mute else influence
+            if not math.isfinite(weight) or not 0 <= weight <= 1:
+                raise ValueError("Constraint influence is invalid")
+            target = getattr(c, "target", None)
+            target_name = target.original.name if target else None
+            subtarget = getattr(c, "subtarget", "")
+            detail["constraints"].append(
+                {
+                    "name": c.name,
+                    "type": c.type,
+                    "influence": influence,
+                    "muted": bool(c.mute),
+                    "target": target_name,
+                    "subtarget": subtarget,
+                    "effective_influence": weight,
+                }
+            )
+            if weight > 1e-5:
+                if c.name not in configured or c.type != "CHILD_OF":
+                    raise ValueError("Unknown active transform constraint")
+                mapping = configured[c.name]
+                if (
+                    target_name != mapping["target"]
+                    or subtarget != mapping.get("subtarget", "")
+                    or not c.is_valid
+                ):
+                    raise ValueError("Active Child Of target does not match the configured mapping")
+                for axis in ("x", "y", "z"):
+                    for kind in ("location", "rotation", "scale"):
+                        if not getattr(c, f"use_{kind}_{axis}"):
+                            raise ValueError(
+                                "Partial Child Of transform cannot prove exclusive ownership"
+                            )
+                active.append((c, mapping, weight))
+        if len(active) != 1 or active[0][2] < 1 - 1e-5:
+            raise ValueError(
+                "Ambiguous Child Of influences; exactly one full-weight active constraint is required"
+            )
+        constraint, mapping, _ = active[0]
+        holder = mapping["holder"]
+        if holder is not None and (not isinstance(holder, str) or not holder):
+            raise ValueError("Invalid mapped holder")
+        endpoint = mapping["contact_endpoint"]
+        if not isinstance(endpoint, str) or not endpoint or endpoint == prop:
+            raise ValueError("Invalid mapped contact endpoint")
+        detail.update(
+            {
+                "actual_holder": holder,
+                "active_constraint": constraint.name,
+                "contact_endpoint": endpoint,
+            }
+        )
+        point_spec = mapping["point"]
+        if point_spec.get("object") != mapping["target"]:
+            raise ValueError("Grip point must be attached to the actual constraint target")
+        if mapping.get("subtarget") and point_spec.get("bone") != mapping["subtarget"]:
+            raise ValueError("Grip bone must match actual constraint subtarget")
+        gap = self.gap(self.point(point_spec), cfg["mesh"])
+        detail["grip_gap_m"] = gap
+        pair = frozenset((prop, endpoint))
+        if any(frozenset((c["a"], c["b"])) == pair for c in row["contacts"]):
+            raise ValueError("Duplicate measured contact; omit the static contact pair for this owner")
+        row["contacts"].append(
+            {
+                "a": prop,
+                "b": endpoint,
+                "gap_m": gap,
+                "method": "evaluated active-grip point to nearest prop mesh surface",
+            }
+        )
+        # A different active constraint is evaluated as a handoff even when
+        # both target labels intentionally map to the same logical holder.
+        prior = self.previous.get("prop_handoffs", {}).get(prop)
+        if prior is not None and not (
+            self.previous.get("shot_id") != shot["id"]
+            and shot.get("cut_intent") in ("time_jump", "scene_change")
+        ):
+            prev_constraint = prior.get("active_constraint")
+            if prev_constraint != constraint.name:
+                delta = (Vector(detail["position_m"]) - Vector(prior["position_m"])).length
+                r1, r2 = (Quaternion(x) for x in (prior["rotation_wxyz"], detail["rotation_wxyz"]))
+                angular = 2 * math.acos(min(1.0, max(0.0, abs(r1.dot(r2)))))
+                scale_delta = max(abs(a - b) for a, b in zip(prior["scale"], detail["scale"]))
+                detail["transition"] = {
+                    "from_constraint": prev_constraint,
+                    "to_constraint": constraint.name,
+                    "translation_m": delta,
+                    "rotation_rad": angular,
+                    "scale_change": scale_delta,
+                }
+                if any(x > limit for x, limit in zip((delta, angular, scale_delta), limits)):
+                    detail["status"] = "FAIL"
+                    raise ValueError("Observed prop transform jump exceeds declared handoff limits")
+                if prev_constraint is None:
+                    raise ValueError("Previous ownership was ambiguous; handoff continuity unknown")
+        detail["status"] = "PASS"
+        return {"holder": holder}
 
     def point(self, spec):
         obj = self.obj(spec["object"])
@@ -344,12 +475,20 @@ class Frame:
             data = measured("rig:" + rid, rig)
             if data is not None:
                 row["rigs"][rid] = data
+        constraint_contacts_complete = True
+        constraint_contacts_count = 0
         for prop, cfg in self.config.get("prop_owners", {}).items():
 
             def ownership():
+                if cfg.get("method") == "child_of":
+                    return self.constraint_owner(prop, cfg, shot, row)
                 ob = self.obj(cfg["object"])
                 if cfg.get("method") != "parent":
-                    raise ValueError("Only actual evaluated parent relationship is supported")
+                    raise ValueError("Unsupported prop ownership method")
+                if any(not c.mute and c.influence > 1e-5 for c in ob.constraints):
+                    raise ValueError(
+                        "Direct parent ownership ambiguous with active transform constraints"
+                    )
                 if ob.parent is None:
                     return {"holder": None}
                 key = ob.parent.original.name
@@ -360,8 +499,16 @@ class Frame:
                 return {"holder": cfg["parent_map"][key]}
 
             value = measured("owner:" + prop, ownership)
+            if cfg.get("method") == "child_of":
+                constraint_contacts_count += 1
+                if value is None:
+                    constraint_contacts_complete = False
             if value is not None:
                 row["prop_owners"][prop] = value["holder"]
+        if constraint_contacts_count:
+            row["contacts_evaluated"] = constraint_contacts_complete and (
+                contact_complete or not contacts
+            )
         row["unknown_measurements"] = self.unknown
         return row
 
@@ -396,12 +543,12 @@ def export(contract, output):
     rows = []
     for n in range(first, last + 1):
         scene.frame_set(n)
-        rows.append(Frame(scene, cfg).evaluate(mapping[n], n))
+        rows.append(Frame(scene, cfg, rows[-1] if rows else None).evaluate(mapping[n], n))
     if digest != sha(source):
         raise ValueError("Source bytes changed during extraction")
     evidence = {
         "schema": SCHEMA,
-        "exporter": "blender-animation-director-export/1 Blender " + bpy.app.version_string,
+        "exporter": "blender-animation-director-export/2 Blender " + bpy.app.version_string,
         "source_sha256": digest,
         "contract_sha256": sha(contract),
         "fps": scene.render.fps / scene.render.fps_base,
@@ -412,6 +559,7 @@ def export(contract, output):
         "measurement_limitations": [
             "Scoped disjoint AABB separation is proven; exact validated cuboids support measured minimum separation translation; general mesh overlap stays unknown.",
             "Visibility uses estimated geometry ray samples, not rendered pixels. Contact gap is configured point-to-surface only.",
+            "Child Of ownership uses one exclusive evaluated full-weight target; unsupported/ambiguous constraints and excessive handoff jumps remain unaccepted.",
         ],
     }
     output.write_text(json.dumps(evidence, allow_nan=False, indent=2) + "\n")

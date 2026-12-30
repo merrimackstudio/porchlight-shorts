@@ -29,10 +29,12 @@ from pathlib import Path, PurePosixPath
 from .controller import (
     Controller,
     ControllerError,
+    content_sha,
     dispatch_argv,
     file_sha,
     require,
     validate_capabilities,
+    validate_manifest,
 )
 
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
@@ -221,6 +223,10 @@ def config_load(path):
     require(
         stat.S_IMODE(Path(path).stat().st_mode) & 0o077 == 0, "dispatcher config must be private (0600)"
     )
+    return validate_config(cfg)
+
+
+def validate_config(cfg):
     require(
         isinstance(cfg, dict) and cfg.get("schema") == 1 and type(cfg.get("enabled")) is bool,
         "invalid dispatcher schema",
@@ -320,6 +326,94 @@ def config_load(path):
             abs_path(stage["blend"], prefix, ".blend")
             abs_path(stage["root"], prefix)
     return cfg
+
+
+def read_reload_candidate(path):
+    """One bounded, private, regular file descriptor; reject duplicate JSON keys."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        require(
+            stat.S_ISREG(before.st_mode)
+            and before.st_uid == os.geteuid()
+            and stat.S_IMODE(before.st_mode) & 0o077 == 0,
+            "queue reload requires a private regular file owned by dispatcher",
+        )
+        require(before.st_size <= RECEIPT_LIMIT, "queue reload config exceeds size limit")
+        data = stream.read(RECEIPT_LIMIT + 1)
+        after = os.fstat(stream.fileno())
+        require(
+            len(data) == before.st_size <= RECEIPT_LIMIT
+            and (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_ctime_ns, before.st_size)
+            == (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_ctime_ns, after.st_size),
+            "queue reload file changed while reading",
+        )
+
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, "duplicate JSON key in queue reload config")
+            result[key] = value
+        return result
+
+    return validate_config(json.loads(data, object_pairs_hook=unique_pairs))
+
+
+def append_queue_mappings(current, candidate, ctl):
+    """Check immutable config and ledger; actual worker source/dry-run remains on claim."""
+    require(
+        content_sha({k: v for k, v in candidate.items() if k != "jobs"})
+        == content_sha({k: v for k, v in current.items() if k != "jobs"}),
+        "queue reload cannot change core configuration",
+    )
+    require(
+        all(candidate["jobs"].get(job) == stage for job, stage in current["jobs"].items()),
+        "queue reload cannot remove or replace existing mappings",
+    )
+    added = set(candidate["jobs"]) - set(current["jobs"])
+    if not added:
+        return []
+    ledger = ctl.status()
+    for job in sorted(added):
+        row = ctl.conn.execute(
+            "SELECT manifest,manifest_sha,input_sha FROM jobs WHERE job_id=?", (job,)
+        ).fetchone()
+        require(row is not None, "queue reload references unknown ledger job")
+        manifest = json.loads(row["manifest"])
+        ranges = validate_manifest(manifest)
+        require(
+            content_sha(manifest) == row["manifest_sha"]
+            and manifest["input_sha256"] == row["input_sha"]
+            and manifest["job_id"] == job,
+            "queue reload ledger manifest identity mismatch",
+        )
+        alloc = [a for a in ledger["allocations"] if a["job_id"] == job]
+        require(
+            alloc and all(a["state"] == "queued" and a["attempt"] == 0 for a in alloc),
+            "queue reload new job must contain only untouched queued allocations",
+        )
+        require(
+            sorted((a["first"], a["last"], a["worker"]) for a in alloc) == sorted(ranges),
+            "queue reload allocation mismatch",
+        )
+        require(
+            set(candidate["jobs"][job]) == {a["worker"] for a in alloc},
+            "queue reload mappings must cover exactly the assigned workers",
+        )
+        require(
+            not any(
+                a["job_id"] != job
+                and a["job_id"]
+                in {j["job_id"] for j in ledger["jobs"] if j["input_sha"] == row["input_sha"]}
+                and any(a["first"] <= b["last"] and b["first"] <= a["last"] for b in alloc)
+                for a in ledger["allocations"]
+            ),
+            "queue reload overlaps an existing immutable source range",
+        )
+    # Never mutate current until all newly staged jobs have been checked. Preserve
+    # the cfg object held by Transport and every existing child/process handle.
+    current["jobs"] = candidate["jobs"]
+    return sorted(added)
 
 
 def billing_guard(c, now, max_age):
@@ -674,7 +768,7 @@ def receipt_entries(claim, receipt, cap):
 
 
 class Dispatcher:
-    def __init__(self, cfg, enable=False, transport=None, clock=time.time):
+    def __init__(self, cfg, enable=False, transport=None, clock=time.time, queue_reload_path=None):
         self.cfg = cfg
         self.enable = enable and cfg["enabled"]
         self.transport = transport or Transport(cfg)
@@ -683,6 +777,8 @@ class Dispatcher:
         self.artifacts = Path(cfg["artifact_dir"])
         self.children = {}
         self.stop_requested = False
+        self.queue_reload_path = queue_reload_path
+        self.queue_reload_status = {"state": "disabled" if queue_reload_path is None else "pending"}
         if self.enable:
             private_dir(self.state, create=True)
             private_dir(self.artifacts, create=True)
@@ -1009,6 +1105,26 @@ class Dispatcher:
             return self.observe()
         with Controller(self.cfg["database"], clock=self.clock) as ctl:
             self._monitor(ctl)
+            if self.queue_reload_path is not None:
+                try:
+                    candidate = read_reload_candidate(self.queue_reload_path)
+                    added = append_queue_mappings(self.cfg, candidate, ctl)
+                    self.queue_reload_status = {
+                        "state": "accepted",
+                        "added": added,
+                        "generation_sha256": content_sha(self.cfg),
+                    }
+                except (ControllerError, OSError, ValueError, TypeError, KeyError):
+                    # Keep all existing children and monitor them on future ticks.
+                    # Do not log config content, credentials or paths.
+                    self.queue_reload_status = {
+                        "state": "held",
+                        "reason": "invalid or non-append-only queue config",
+                    }
+                    return self.observe() | {
+                        "mode": "enabled",
+                        "queue_reload": self.queue_reload_status,
+                    }
             snapshot = ctl.status()
             nodes = worker_snapshot(self.cfg, self.clock())
             credit, _ = credit_value(self.cfg, self.clock())
@@ -1067,7 +1183,7 @@ class Dispatcher:
                     )
                     continue
                 self._launch(ctl, claim, resolved)
-        return self.observe() | {"mode": "enabled"}
+        return self.observe() | {"mode": "enabled", "queue_reload": self.queue_reload_status}
 
 
 def main(argv=None):
@@ -1075,12 +1191,18 @@ def main(argv=None):
     p.add_argument("--config", required=True)
     p.add_argument("--enable", action="store_true", help="requires config.enabled=true too")
     p.add_argument("--daemon", action="store_true", help="scheduled ticks; enabled mode required")
+    p.add_argument(
+        "--reload-queue",
+        action="store_true",
+        help="enabled daemon only; append-only private config reload",
+    )
     a = p.parse_args(argv)
     try:
-        cfg = config_load(a.config)
+        cfg = read_reload_candidate(a.config) if a.reload_queue else config_load(a.config)
         if a.enable:
             require(cfg["enabled"], "dispatcher disabled in private config")
-        d = Dispatcher(cfg, enable=a.enable)
+        require(not a.reload_queue or (a.enable and a.daemon), "queue reload requires enabled daemon")
+        d = Dispatcher(cfg, enable=a.enable, queue_reload_path=a.config if a.reload_queue else None)
         if not a.enable:
             require(not a.daemon, "observe mode is a single read-only tick")
             print(json.dumps(d.observe(), indent=2, sort_keys=True))
@@ -1099,7 +1221,14 @@ def main(argv=None):
             while not stopping:
                 state = d.tick()
                 print(
-                    json.dumps({"mode": "enabled", "generated_at": state["generated_at"]}), flush=True
+                    json.dumps(
+                        {
+                            "mode": "enabled",
+                            "generated_at": state["generated_at"],
+                            "queue_reload": state.get("queue_reload"),
+                        }
+                    ),
+                    flush=True,
                 )
                 if not a.daemon and not d.children:
                     break
