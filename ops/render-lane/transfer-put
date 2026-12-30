@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+root="$(cd "$(dirname "$0")" && pwd)"
+file="$(realpath "${1:?Pass a completed private artifact path}")"
+IFS= read -r signed_url
+[[ -n "$signed_url" ]] || { echo "Missing temporary URL" >&2; exit 64; }
+# Refuse any transfer to a different service/bucket/prefix.
+printf '%s' "$signed_url" | "$root/.venv/bin/python" -c 'import sys,urllib.parse
+u=urllib.parse.urlsplit(sys.stdin.read())
+import os
+bucket=os.environ.get("PLOTROAR_TRANSFER_BUCKET", "REPLACE_WITH_PRIVATE_TRANSFER_BUCKET")
+assert u.scheme=="https"
+assert (u.hostname==bucket+".s3.amazonaws.com" or u.hostname==bucket+".s3.us-east-1.amazonaws.com" or u.hostname==bucket+".s3-us-east-1.amazonaws.com") and u.path.startswith("/temporary/")
+q=urllib.parse.parse_qs(u.query); assert int(q.get("X-Amz-Expires",["9999"])[0])<=900
+'
+"$root/.venv/bin/python" "$root/transfer_guard.py" "$file"
+sha256sum "$file"
+curl --fail --silent --show-error --max-time 420 --retry 0 -X PUT --upload-file "$file" "$signed_url"
+unset signed_url
+echo "PRIVATE_PUT_OK"
+

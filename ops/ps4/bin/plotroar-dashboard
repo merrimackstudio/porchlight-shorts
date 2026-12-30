@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""PlotRoar fullscreen PS4 console. Stdlib, local reads only, no render edits."""
+import argparse, json, os, re, shutil, signal, subprocess, sys, time
+from pathlib import Path
+
+ROOT=Path('/home/plotroar/plotroar-worker/jobs')
+C={
+'base':'\033[0;37;40m','dim':'\033[0;36;40m','accent':'\033[1;33;40m',
+'bright':'\033[1;37;40m','cyan':'\033[1;36;40m','green':'\033[1;32;40m',
+'warn':'\033[1;33;40m','bad':'\033[1;31;40m','edge':'\033[0;34;40m',
+'bar':'\033[1;36;40m','banner':'\033[1;30;43m','panel':'\033[1;37;44m',
+'live':'\033[1;30;42m','footer':'\033[1;37;44m'}
+RESET='\033[0m'; running=True
+def stop(*_):
+ global running
+ running=False
+def read(p,default=''):
+ try: return Path(p).read_text().strip()
+ except (OSError,ValueError): return default
+def integer(p):
+ try:return int(read(p))
+ except (TypeError,ValueError):return None
+def safe(s): return ''.join(c if ' ' <= c <= '~' else '?' for c in str(s))
+def right(s,w): return safe(s)[:max(0,w)].ljust(max(0,w))
+def centered(s,w): return safe(s)[:max(0,w)].center(max(0,w))
+def bar(p,w):
+ w=max(5,w); n=max(0,min(w,int(round(w*p/100))))
+ return '['+'#'*n+'-'*(w-n)+']'
+def ratio(a,b): return 100*a/b if b else 0
+def gib(n): return f'{n/1073741824:.1f} GiB'
+def rate(n):
+ if n<1024:return f'{n:.0f} B/s'
+ if n<1024**2:return f'{n/1024:.1f} KiB/s'
+ return f'{n/1024**2:.1f} MiB/s'
+
+def cpustat():
+ out={}
+ for line in read('/proc/stat').splitlines():
+  vals=line.split()
+  if not vals or not re.fullmatch(r'cpu\d*',vals[0]):continue
+  nums=list(map(int,vals[1:9]));out[vals[0]]=(sum(nums),nums[3]+nums[4])
+ return out
+def perc(old,new):
+ a,b=old; c,d=new
+ return max(0,min(100,100*(1-(d-b)/(c-a)))) if c>a else 0
+def netstat():
+ result={}
+ for p in Path('/sys/class/net').iterdir():
+  if p.name=='lo':continue
+  result[p.name]=(read(p/'operstate','unknown'),integer(p/'carrier'),integer(p/'statistics'/'rx_bytes') or 0,integer(p/'statistics'/'tx_bytes') or 0)
+ return result
+def temps():
+ result={}
+ for p in Path('/sys/class/hwmon').glob('hwmon*'):
+  label=read(p/'name','other')
+  for f in p.glob('temp*_input'):
+   n=integer(f)
+   if n is not None and -20000<n<200000:
+    result[label+'/'+f.name.replace('_input','')]=n/1000
+ return result
+def services():
+ names=['plotroar-wifi.service','plotroar-tunnel.service','plotroar-sshd.service']
+ try:
+  r=subprocess.run(['systemctl','is-active',*names],capture_output=True,text=True,timeout=1)
+  vals=r.stdout.splitlines()
+  return dict(zip(names,vals))
+ except (OSError,subprocess.TimeoutExpired):return {}
+def engines():
+ result={'blender':[],'ffmpeg':[],'ffprobe':[]}
+ for d in Path('/proc').glob('[0-9]*'):
+  name=read(d/'comm').lower()
+  if name in result: result[name].append(d.name)
+ return result
+def local_chunks():
+ out=[]
+ try:
+  for j in sorted(ROOT.iterdir(),key=lambda p:p.stat().st_mtime,reverse=True)[:25]:
+   if not j.is_dir():continue
+   for p in list(j.iterdir())[:150]:
+    m=re.fullmatch(r'(?:frames|png)-(\d+)-(\d+)',p.name)
+    if not m or not p.is_dir():continue
+    a,b=map(int,m.groups()); total=b-a+1
+    if not 0<total<=9999:continue
+    status=None;state='local files';count=0;mtime=p.stat().st_mtime
+    try:
+     s=json.loads((p/'status.json').read_text())
+     if s.get('job_id')==j.name and s.get('frame_start')==a and s.get('frame_end')==b:
+      status=s;state=safe(s.get('state','unknown')).lower();count=max(0,min(total,int(s.get('frames_present',0))))
+      mtime=(p/'status.json').stat().st_mtime
+    except (OSError,ValueError,TypeError): pass
+    if status is None:
+     for f in p.iterdir():
+      match=re.fullmatch(r'frame_(\d+)\.png',f.name)
+      if match and a<=int(match.group(1))<=b:
+       try:count+=int(f.stat().st_size>0)
+       except OSError:pass
+    out.append(dict(job=j.name,a=a,b=b,total=total,count=count,state=state,stamp=mtime,status=status))
+ except OSError:pass
+ return sorted(out,key=lambda x:(x['state'] in ('rendering','validating'),x['stamp']),reverse=True)
+
+def collect(prev=None):
+ now=time.monotonic(); c=cpustat(); n=netstat()
+ core={k:perc(prev['cpu_raw'][k],v) if prev and k in prev['cpu_raw'] else 0 for k,v in c.items()}
+ elapsed=max(.01,now-prev['monotonic']) if prev else 1
+ nets={}
+ for k,(s,carrier,rx,tx) in n.items():
+  old=prev['net_raw'].get(k) if prev else None
+  nets[k]=dict(up=carrier==1 or s=='up',state=s,rx=max(0,(rx-old[2])/elapsed) if old else None,tx=max(0,(tx-old[3])/elapsed) if old else None)
+ mem={}
+ for l in read('/proc/meminfo').splitlines():
+  k,_,v=l.partition(':')
+  try:mem[k]=int(v.split()[0])*1024
+  except (ValueError,IndexError):pass
+ disk=shutil.disk_usage('/')
+ gpu=Path('/sys/class/drm/card0/device')
+ driver=next((l.split('=',1)[1] for l in read(gpu/'uevent').splitlines() if l.startswith('DRIVER=')),'unknown')
+ e=engines()
+ return dict(monotonic=now,cpu_raw=c,net_raw=n,cpu=core,net=nets,mem=mem,disk=disk,
+             sensors=temps(),gpu=dict(driver=driver,vendor=read(gpu/'vendor','?'),device=read(gpu/'device','?'),
+             busy=integer(gpu/'gpu_busy_percent'),vram_total=integer(gpu/'mem_info_vram_total'),
+             vram_used=integer(gpu/'mem_info_vram_used'),node=Path('/dev/dri/renderD128').exists()),
+             services=services(),engines=e,chunks=local_chunks(),load=read('/proc/loadavg','?').split()[:3],
+             hdmi=read('/sys/class/drm/card0-HDMI-A-1/status','unknown'),boot=read('/proc/uptime','0').split()[0],
+             blender=bool(shutil.which('blender')),ffmpeg=bool(shutil.which('ffmpeg')))
+
+GLYPH={'P':['### ','#  #','### ','#   ','#   '],'L':['#   ','#   ','#   ','#   ','####'],
+'O':[' ## ','#  #','#  #','#  #',' ## '],'T':['####',' ## ',' ## ',' ## ',' ## '],
+'R':['### ','#  #','### ','# # ','#  #'],'A':[' ## ','#  #','####','#  #','#  #'],
+'0':['###','# #','# #','# #','###'],'1':[' # ','## ',' # ',' # ','###'],
+'2':['###','  #','###','#  ','###'],'3':['###','  #',' ##','  #','###'],
+'4':['# #','# #','###','  #','  #'],'5':['###','#  ','###','  #','###'],
+'6':['###','#  ','###','# #','###'],'7':['###','  #',' # ',' # ',' # '],
+'8':['###','# #','###','# #','###'],'9':['###','# #','###','  #','###'],
+'%':['#  #','  # ',' #  ','#   ','#  #'],'C':['###','#  ','#  ','#  ','###'],
+'.':[' ',' ',' ',' ','#'],' ':[' ',' ',' ',' ',' ']}
+def art(s,scale=1):
+ lines=[]
+ for i in range(5):
+  v=(' '*scale).join(''.join(c*scale for c in GLYPH.get(ch,GLYPH[' '])[i]) for ch in s)
+  lines.extend([v]*scale)
+ return lines
+
+def panel(title,items,w,h):
+ # Item rows are deliberately distributed over the full card height.
+ if h<3:return [[(right(title,w),'panel')]]*h
+ gap=w-2
+ top=[('+'+'-'*gap+'+','edge')]
+ header=[('|','edge'),(right('  '+title,gap),'panel'),('|','edge')]
+ bottom=[('+'+'-'*gap+'+','edge')]
+ inside=max(0,h-3); items=items[:inside]
+ body=[]
+ spaces=max(0,inside-len(items))
+ slots=[0]*(len(items)+1)
+ for i in range(spaces):slots[i%len(slots)]+=1
+ for i in range(len(items)+1):
+  body += [[('|','edge'),(' '*gap,'base'),('|','edge')]]*slots[i]
+  if i<len(items):
+   line,style,align=items[i]
+   value=centered(line,gap) if align=='center' else right('  '+line,gap)
+   body.append([('|','edge'),(value,style),('|','edge')])
+ return [top,header,*body,bottom]
+def label(s,style='bright'):return (s,style,'left')
+def big(s,style='accent'):return [(v,style,'center') for v in art(s)]
+def cardgrid(cards,w,h):
+ n=len(cards); usable=w-(n-1); widths=[usable//n+(i<usable%n) for i in range(n)]
+ columns=[panel(title,items,wi,h) for (title,items),wi in zip(cards,widths)]
+ return [[seg for i,col in enumerate(columns) for seg in (([(' ','base')] if i else [])+col[y])] for y in range(h)]
+def section(s,w,style='accent'): return [(right(s,w),style)]
+def box_metric(name,p,detail,w,style='cyan'):
+ return label(f'{name:<10} {bar(p,max(8,min(47,w-29)))} {p:5.1f}%  {detail}',style)
+def statstyle(p): return 'green' if p<75 else 'warn' if p<90 else 'bad'
+def build(w,h,d,console=False):
+ # Reserve final column/row to avoid Linux VT wrap/scroll. Full remaining canvas.
+ w=max(1,w-1); h=max(1,h-1); rows=[]
+ cpu=d['cpu'].get('cpu',0); m=d['mem']; total=m.get('MemTotal',0); avail=m.get('MemAvailable',0); used=max(0,total-avail)
+ ram=ratio(used,total); swap=m.get('SwapTotal',0); swused=max(0,swap-m.get('SwapFree',0))
+ disk=d['disk']; dp=ratio(disk.used,disk.total)
+ tt=d['sensors']; t=max(tt.values()) if tt else None; ts='--' if t is None else f'{t:.0f}C'
+ gpu=d['gpu']; engines=d['engines']; active=any(engines.values()); ch=d['chunks']
+ current=[x for x in ch if x['state'] in ('rendering','validating')]
+ latest=current[0] if current else (ch[0] if ch else None)
+ def st(x):return 'green' if x=='active' else 'warn'
+ def status(x):return 'green' if x=='validated' else 'warn' if x in ('rendering','validating','local files') else 'bad'
+ if w<98 or h<30:
+  lines=[('PLOTROAR / PS4 RENDER NODE','banner'),(time.strftime('%Y-%m-%d %H:%M:%S'),'dim'),
+         (f'CPU {cpu:5.1f}% {bar(cpu,max(5,w-26))}','cyan'),
+         (f'RAM {ram:5.1f}% {gib(used)}/{gib(total)}','cyan'),
+         (f'DISK {dp:5.1f}% {gib(disk.used)}/{gib(disk.total)}','cyan'),
+         (f'THERMAL {ts} / GPU {gpu["driver"]}','warn'),
+         ('NETWORK '+ ' '.join(f'{k}:{"UP" if x["up"] else "DOWN"}' for k,x in d['net'].items()),'green'),
+         ('TUNNEL '+d['services'].get('plotroar-tunnel.service','unknown').upper(),'green'),
+         (f'BLENDER {len(engines["blender"])} / FFMPEG {len(engines["ffmpeg"])}','bright')]
+  if latest:lines.extend([(latest['job'], 'accent'),(f'FRAMES {latest["count"]}/{latest["total"]} {latest["state"].upper()}','cyan')])
+  lines.append(('REFRESH 3 SEC | LOCAL CONSOLE','footer'))
+  return [section(s,w,style) for s,style in lines[:h]]+[[(' '*w,'base')]]*max(0,h-len(lines))
+ header=8 if h>=44 else 3; foot=3; remaining=h-header-foot
+ top=max(9,int(remaining*.38)); mid=max(8,int(remaining*.36)); bottom=remaining-top-mid
+ if bottom<6: top-=6-bottom;bottom=6
+ rows.append(section('  PLOTROAR STUDIO   /   DEDICATED ANIMATION WORKER     |     PS4     |     LOCAL MONITOR',w,'banner'))
+ if header==8:
+  for line in art('PLOTROAR'):
+   rows.append([(centered(line,w),'accent')])
+ rows.append([(centered('R E N D E R   O P E R A T I O N S      //      '+os.uname().nodename.upper()+'      //      '+('ENGINE ACTIVE' if active else 'READY / IDLE'),w),'live' if active else 'panel')])
+ rows.append([(centered(time.strftime('%A  %d %B %Y   |   %H:%M:%S %Z')+'    |    PRIVATE LOCAL WORKER    |    SIGNAL '+d['hdmi'].upper(),w),'dim')])
+ cw=(w-2)//3
+ citems=[label(f'{len(d["cpu"])-1} LOGICAL CORES  |  LOAD  '+ '  /  '.join(d['load']),'dim')]
+ if top>=15:citems+=big(f'{round(cpu):d}%','cyan')
+ citems.append(box_metric('TOTAL CPU',cpu,'live',cw,'cyan'))
+ cores=[(k,v) for k,v in d['cpu'].items() if k!='cpu']
+ if cw>=59:
+  for i in range(0,len(cores),2):
+   part=cores[i:i+2]
+   citems.append(label('     '.join(f'{k.upper():<5} {bar(v,13)} {v:3.0f}%' for k,v in part),'bright'))
+ else:
+  for k,v in cores:citems.append(label(f'{k.upper():<5} {bar(v,10)} {v:3.0f}%'))
+ memitems=[label(f'RAM IN USE       {gib(used)} / {gib(total)}','bright'),
+           box_metric('RAM',ram,'',cw,'cyan'),label(f'AVAILABLE        {gib(avail)}','green'),
+           label(f'SWAP             {gib(swused)} / {gib(swap)}','dim'),
+           box_metric('DISK',dp,'',cw,'green'),
+           label(f'STORAGE USED     {gib(disk.used)} / {gib(disk.total)}'),
+           label(f'FREE             {gib(disk.free)}','green')]
+ if top>=15:memitems=big(f'{round(ram):d}%','accent')+memitems
+ gpitems=[]
+ if top>=15 and t is not None:gpitems+=big(ts,'green' if t<75 else 'warn' if t<80 else 'bad')
+ gpitems.extend([label(f'THERMAL SENSORS   {ts} MAX   /   GUARD: 80 C','green' if t is not None and t<75 else 'warn'),
+                 label('  |  '.join(f'{k.split("/")[0]} {v:.1f} C' for k,v in list(tt.items())[:3]),'dim'),
+                 label(f'GPU       {gpu["driver"]}   {gpu["vendor"]}:{gpu["device"]}'),
+                 label('RENDER NODE      '+('PRESENT / READY' if gpu['node'] else 'NOT FOUND'),'green' if gpu['node'] else 'bad'),
+                 label(f'GPU BUSY         {str(gpu["busy"])+"%" if gpu["busy"] is not None else "not exposed by driver"}','dim')])
+ if gpu['vram_total'] is not None:
+  gpitems.append(label('VRAM             '+(gib(gpu['vram_used'])+' / ' if gpu['vram_used'] is not None else '')+gib(gpu['vram_total']),'bright'))
+ rows+=cardgrid([('01  CPU / EXECUTION',citems),('02  MEMORY / STORAGE',memitems),('03  GPU / THERMALS',gpitems)],w,top)
+ rw=(w-1)//2
+ ai=[label('BLENDER     '+('INSTALLED' if d['blender'] else 'MISSING')+'     |     RUNNING: '+str(len(engines['blender'])),'green' if engines['blender'] else 'bright'),
+     label('FFMPEG      '+('INSTALLED' if d['ffmpeg'] else 'MISSING')+'     |     RUNNING: '+str(len(engines['ffmpeg'])),'green' if engines['ffmpeg'] else 'bright'),
+     label('FFPROBE     RUNNING: '+str(len(engines['ffprobe'])),'dim')]
+ if latest:
+  ai.extend([label('ACTIVE CHUNK' if current else 'LATEST LOCAL CHUNK','accent'),
+             label(latest['job'],'bright'),
+             label(f'FRAMES {latest["a"]:04d} - {latest["b"]:04d}   |   {latest["state"].upper()}',status(latest['state'])),
+             box_metric('PROGRESS',ratio(latest['count'],latest['total']),f'{latest["count"]}/{latest["total"]}',rw,'green' if latest['count']==latest['total'] else 'warn')])
+  if latest['status']:
+   stj=latest['status'];ai.append(label('MANIFEST SHA256 '+str(stj.get('manifest_sha256','unknown'))[:18]+'...','dim'))
+   ai.append(label('INPUT SHA256    '+str(stj.get('input_sha256','unknown'))[:18]+'...','dim'))
+ else:ai.append(label('No local frame chunks detected','dim'))
+ ai.append(label('Actual local range output count; not project-wide completion.','dim'))
+ ri=[label('RECENT ASSIGNED CHUNKS / verified only where status says VALIDATED','dim')]
+ for x in ch[:max(1,(mid-5)//2)]:
+  ri.extend([label(f'{x["job"]}    {x["a"]:04d}-{x["b"]:04d}    {x["state"].upper()}',status(x['state'])),
+             box_metric('FRAMES',ratio(x['count'],x['total']),f'{x["count"]}/{x["total"]}',rw,'green' if x['count']==x['total'] else 'warn')])
+ if not ch:ri.append(label('No jobs on this worker','dim'))
+ rows+=cardgrid([('04  RENDER ENGINE / CURRENT WORK',ai),('05  VERIFIED LOCAL FRAME QUEUE',ri)],w,mid)
+ ni=[]
+ for k,x in d['net'].items():
+  rr='sampling' if x['rx'] is None else rate(x['rx'])
+  tr='sampling' if x['tx'] is None else rate(x['tx'])
+  ni.append(label(f'{k.upper():<9} {"LINK UP" if x["up"] else "LINK DOWN"}','green' if x['up'] else 'dim'))
+  ni.append(label(f'RX {rr}    /    TX {tr}','dim'))
+ si=[]
+ for unit in ('plotroar-wifi.service','plotroar-tunnel.service','plotroar-sshd.service'):
+  v=d['services'].get(unit,'unknown');si.append(label(f'{unit.removesuffix(".service").upper():<20} {v.upper()}',st(v)))
+ si.append(label('SSH restricted to private management route','dim'))
+ vc=sum(x['state']=='validated' for x in ch);fail=sum(x['state']=='failed' for x in ch)
+ zi=[label(f'VALIDATED CHUNKS     {vc}','green'),label(f'FAILED CHUNKS        {fail}','bad' if fail else 'green'),
+     label('BLEND SHA / RANGE / DECODE checked by worker','dim'),label('Display reads worker status; never changes jobs','dim')]
+ rows+=cardgrid([('06  NETWORK / THROUGHPUT',ni),('07  PRIVATE SERVICES',si),('08  OUTPUT INTEGRITY',zi)],w,bottom)
+ rows.append(section('  RENDER POLICY: exact manifest  |  thermal guard  |  frame integrity  |  no public services',w,'dim'))
+ rows.append(section('  TELEMETRY REFRESH: 3 seconds   /   '+('CTRL+C returns to local shell' if console else 'LOCAL DISPLAY SERVICE')+'   /   NO DESKTOP COMPOSITOR',w,'footer'))
+ rows.append(section('  PLOTROAR  /  STORIES WITH A TWIST',w,'banner'))
+ assert len(rows)==h, (len(rows),h)
+ assert all(sum(len(s) for s,_ in row)==w for row in rows)
+ return rows
+
+def dimensions(override=None):
+ if override:return override
+ z=os.get_terminal_size(sys.stdout.fileno())
+ return z.columns,z.lines
+def display(rows,previous):
+ updates=[]
+ for i,row in enumerate(rows):
+  if previous is not None and i<len(previous) and row==previous[i]:continue
+  updates.append(f'\033[{i+1};1H'+''.join(C[style]+text for text,style in row))
+ if updates:
+  sys.stdout.write(''.join(updates)+RESET);sys.stdout.flush()
+ return rows
+def main():
+ p=argparse.ArgumentParser(); p.add_argument('--once',action='store_true');p.add_argument('--plain',action='store_true')
+ p.add_argument('--size',help='override size COLSxROWS for test only');args=p.parse_args()
+ override=None
+ if args.size:
+  a,b=map(int,args.size.lower().split('x'));override=(a,b)
+ if args.once:
+  d=collect();time.sleep(.2);d=collect(d)
+  size=dimensions(override) if override or sys.stdout.isatty() else (80,32)
+  rows=build(*size,d)
+  for row in rows:print(''.join(s if args.plain else C[sty]+s+RESET for s,sty in row))
+  return
+ if not sys.stdout.isatty() or os.ttyname(sys.stdout.fileno())!='/dev/tty1':
+  p.error('interactive mode must run on local tty1')
+ signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
+ prev=None;last=None;size=None
+ boot_file=Path(__file__).stat().st_mtime_ns
+ console=sys.stdin.isatty()
+ sys.stdout.write('\033[2J\033[H\033[?25l');sys.stdout.flush()
+ try:
+  while running:
+   dim=dimensions()
+   if dim!=size:
+    sys.stdout.write('\033[2J');size=dim;last=None
+   d=collect(prev);prev=d
+   last=display(build(*size,d,console),last)
+   # Cooperative replacement on future atomic updates, without restarting getty.
+   if Path(__file__).stat().st_mtime_ns!=boot_file:
+    sys.stdout.write(RESET+'\033[?25h');sys.stdout.flush()
+    os.execv(sys.executable,[sys.executable,__file__])
+   time.sleep(3)
+ finally:
+  sys.stdout.write(RESET+'\033[?25h\033[2J\033[H');sys.stdout.flush()
+if __name__=='__main__':main()
+

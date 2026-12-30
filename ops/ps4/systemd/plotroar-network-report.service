@@ -1,0 +1,8 @@
+[Unit]
+Description=PlotRoar local network diagnostic report
+After=plotroar-firstboot.service getty@tty1.service
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/plotroar-network-report
+[Install]
+WantedBy=multi-user.target

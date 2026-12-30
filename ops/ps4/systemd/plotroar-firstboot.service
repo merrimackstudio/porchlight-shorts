@@ -1,0 +1,10 @@
+[Unit]
+Description=Initialize dedicated PlotRoar worker (local packages, Wi-Fi, host keys)
+After=local-fs.target
+Before=ssh.service plotroar-wifi.service plotroar-tunnel.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/plotroar-firstboot
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""Consume one explicitly prepared private render job; never publish."""
+import datetime,fcntl,json,pathlib,subprocess,sys
+root=pathlib.Path.home()/"porchlight-render-lane"
+from zoneinfo import ZoneInfo
+day=datetime.datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+ledger=root/"daily-render-queue.json"
+head=subprocess.check_output(["git","-C",str(root/"src"),"rev-parse","HEAD"],text=True).strip()
+with (root/"queue.lock").open("a") as lock:
+    try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:raise SystemExit("Render queue busy")
+    records=json.loads(ledger.read_text()) if ledger.exists() else {}
+    count=records.get(day,{"attempts":0,"completed":0})
+    if count["completed"]>=(9 if day=="2026-12-28" else 3) or count["attempts"]>=(9 if day=="2026-12-28" else 5):raise SystemExit("Daily production guard reached")
+    candidates=[]
+    for p in sorted((root/"jobs").glob("*/job-manifest.json")):
+        d=json.loads(p.read_text())
+        if d.get("state")=="ready" and d.get("production_ready") is True and d.get("source_commit")==head and not d.get("release",{}).get("approved",False):
+            candidates.append((p,d))
+    if not candidates:raise SystemExit("No explicitly prepared job")
+    p,d=candidates[0];d["state"]="rendering";p.write_text(json.dumps(d,indent=2))
+    count["attempts"]+=1;records[day]=count;ledger.write_text(json.dumps(records,indent=2));ledger.chmod(0o600)
+    try:code=subprocess.run([str(root/"run-lane"),p.parent.name,"production"],check=False).returncode
+    except (OSError,KeyboardInterrupt):code=1
+    d=json.loads(p.read_text());d["state"]="review" if code==0 else "render_failed";d["production_ready"]=False;d.setdefault("release",{})["approved"]=False;p.write_text(json.dumps(d,indent=2))
+    if code==0:count["completed"]+=1
+    records[day]=count;ledger.write_text(json.dumps(records,indent=2));sys.exit(code)
