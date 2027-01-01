@@ -7,7 +7,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from porchlight.ops import assets, production_presets as p
+from porchlight.ops import assets
+from porchlight.ops import production_presets as p
 
 
 class FixtureCatalog:
@@ -57,8 +58,16 @@ class ProductionPresetTests(unittest.TestCase):
                 self.assertEqual(
                     p.main(
                         [
-                            "build", *args, "--scene", "scene", "--asset", "actor",
-                            "--preset", "town-review", "--action", "offer_parcel",
+                            "build",
+                            *args,
+                            "--scene",
+                            "scene",
+                            "--asset",
+                            "actor",
+                            "--preset",
+                            "town-review",
+                            "--action",
+                            "offer_parcel",
                         ]
                     ),
                     0,
