@@ -83,18 +83,18 @@ def contact_sheet(report):
         '<rect width="100%" height="100%" fill="#17213a"/>',
         '<g fill="#ffffff" font-family="sans-serif" font-size="13">',
         '<text x="12" y="20">Character performance plan — analytic joint sketches, '
-        'not rendered geometry</text>',
+        "not rendered geometry</text>",
         f'<text x="12" y="40">{html.escape(str(report["action"]))} | {report["fps"]} fps | '
-        f'{len(report["failures"])} planned failures | {html.escape(str(report["status"]))}</text>',
+        f"{len(report['failures'])} planned failures | {html.escape(str(report['status']))}</text>",
     ]
     for i, index in enumerate(samples):
         frame = frames[index]
         cx = 110 + i * 220
-        svg.append(f'<text x="{cx-92}" y="66">Frame {frame["frame"]} · {frame["time_s"]:.3f}s</text>')
+        svg.append(f'<text x="{cx - 92}" y="66">Frame {frame["frame"]} · {frame["time_s"]:.3f}s</text>')
         for axis, baseline, label in ((0, 238, "Front X/Z"), (1, 425, "Side Y/Z")):
-            svg.append(f'<text x="{cx-92}" y="{baseline-150}">{label}</text>')
+            svg.append(f'<text x="{cx - 92}" y="{baseline - 150}">{label}</text>')
             svg.append(
-                f'<line x1="{cx-98}" y1="{baseline}" x2="{cx+98}" y2="{baseline}" stroke="#64748b"/>'
+                f'<line x1="{cx - 98}" y1="{baseline}" x2="{cx + 98}" y2="{baseline}" stroke="#64748b"/>'
             )
             for chain_name, chain in frame["chains"].items():
                 coords = [
