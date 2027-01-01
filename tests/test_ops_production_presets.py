@@ -1,6 +1,7 @@
 import io
 import json
 import sqlite3
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from contextlib import redirect_stdout
@@ -76,6 +77,51 @@ class ProductionPresetTests(unittest.TestCase):
             self.assertEqual(files, self.build())
             with patch.object(p, "read_bundle", return_value=files):
                 self.assertEqual(p.main(["verify", *args]), 0)
+
+    def test_cli_disk_roundtrip_and_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / "private-assets"
+            root.mkdir()
+            (root / "actor.glb").write_bytes(b"synthetic asset")
+            db = base / "catalog.sqlite"
+            with assets.Catalog(db, root) as cat:
+                cat.register(
+                    "actor.glb",
+                    asset_id="actor",
+                    name="Synthetic actor",
+                    kind="character",
+                    source="Original test fixture",
+                    license="MIT",
+                    rights="approved",
+                    status="active",
+                )
+            output = base / "review"
+            args = ["--db", str(db), "--root", str(root), "--output", str(output)]
+            request = [
+                "build",
+                *args,
+                "--scene",
+                "scene",
+                "--asset",
+                "actor",
+                "--preset",
+                "town-review",
+                "--action",
+                "offer_parcel",
+            ]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(p.main(request), 0)
+                self.assertEqual(p.main(["verify", *args]), 0)
+                first = (output / "manifest.json").read_bytes()
+                with self.assertRaises(SystemExit) as error:
+                    p.main(request)
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual((output / "manifest.json").read_bytes(), first)
+                (root / "actor.glb").write_bytes(b"changed fixture")
+                with self.assertRaises(SystemExit) as error:
+                    p.main(["verify", *args])
+                self.assertEqual(error.exception.code, 2)
 
     def test_deterministic_review(self):
         a = self.build()
