@@ -248,12 +248,16 @@ class Catalog:
         labels: list[str] = (),
         rig: str | None = None,
         approved_only: bool = False,
+        license_filter: str | None = None,
+        source_filter: str | None = None,
         limit: int = 50,
     ) -> list[dict]:
         if kind is not None and kind.casefold() not in KINDS:
             raise ValueError("invalid asset kind")
         if not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
+        license_filter = _text(license_filter, "license") if license_filter is not None else None
+        source_filter = _source(source_filter) if source_filter is not None else None
         rows = self.conn.execute(
             "SELECT * FROM assets" + (" WHERE kind=?" if kind else ""),
             (kind.casefold(),) if kind else (),
@@ -264,6 +268,10 @@ class Catalog:
         for row in rows:
             item = self._public(row)
             if approved_only and (item["rights"] != "approved" or item["status"] != "active"):
+                continue
+            if license_filter is not None and item["license"].casefold() != license_filter.casefold():
+                continue
+            if source_filter is not None and item["source"] != source_filter:
                 continue
             if not required_labels.issubset({s.casefold() for s in item["labels"]}):
                 continue
@@ -278,7 +286,7 @@ class Catalog:
                 (4, [item["kind"], item["variant"]]),
                 (3, item["contacts"]),
                 (2, item["rig_compatibility"]),
-                (1, [item["source"]]),
+                (1, [item["source"], item["license"]]),
             ]
             scores = {term: 0 for term in query_terms}
             for weight, values in fields:
@@ -367,6 +375,8 @@ def main(argv: list[str] | None = None) -> int:
     search.add_argument("--label", action="append", default=[])
     search.add_argument("--rig")
     search.add_argument("--approved-only", action="store_true")
+    search.add_argument("--license", help="Exact reviewed license label")
+    search.add_argument("--source", help="Exact provenance label or public HTTPS URL")
     search.add_argument("--limit", type=int, default=50)
     sub.add_parser("audit")
     manifest = sub.add_parser("manifest")
@@ -407,6 +417,8 @@ def main(argv: list[str] | None = None) -> int:
                     labels=args.label,
                     rig=args.rig,
                     approved_only=args.approved_only,
+                    license_filter=args.license,
+                    source_filter=args.source,
                     limit=args.limit,
                 )
             elif args.command == "manifest":
