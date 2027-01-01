@@ -2,6 +2,8 @@
 
 This integration is for a single creator's own channel. Read [the local privacy statement](PRIVACY.md), the [YouTube Terms](https://www.youtube.com/t/terms) and [Google Privacy Policy](https://policies.google.com/privacy) before connecting. The application has not been certified or audited by Google. Recheck the linked policies before release. Notes reviewed on 2026-12-26.
 
+For long-lived read-only channel inspection, bounded token refresh and exact metadata review without uploads, see [Durable read-only YouTube connection](OPS_YOUTUBE_OFFLINE.md). The separate owner-bound credential does not replace the upload or analytics authorizations below.
+
 ## Connect on your computer
 
 1. In [Google Cloud](https://console.cloud.google.com/), create or choose your project. Enable the YouTube Data API v3. Enable YouTube Analytics API if you want reporting. Configure consent, audience and authorized test users for your circumstances. Create a **Desktop app** OAuth client. Protect the downloaded JSON outside your repository.
