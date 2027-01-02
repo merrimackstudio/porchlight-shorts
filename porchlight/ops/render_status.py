@@ -184,8 +184,9 @@ def main():
             p.error("remote argv must be a list of strings")
         dell_args = None
         if a.dell_dispatcher_config:
-            from .dispatcher import config_load, dell_ssh_argv
             import shlex
+
+            from .dispatcher import config_load, dell_ssh_argv
 
             cfg = config_load(a.dell_dispatcher_config)
             if "dell" not in cfg["workers"]:
