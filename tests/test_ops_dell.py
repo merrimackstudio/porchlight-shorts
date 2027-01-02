@@ -265,9 +265,9 @@ class DellDispatcherTests(unittest.TestCase):
         ):
             with self.subTest(probe=change):
                 self.assertFalse(
-                    readiness(
-                        self.cfg, "dell", {"dell": self.dell_node}, None, dict(probe, **change)
-                    )[0]
+                    readiness(self.cfg, "dell", {"dell": self.dell_node}, None, dict(probe, **change))[
+                        0
+                    ]
                 )
         self.enable_dell()
         self.tr.dell_probe = {"on_ac": False}
@@ -674,8 +674,21 @@ class DellNativeGuardTests(unittest.TestCase):
         manifest.write_text(json.dumps(m))
         root = base / "jobs"
         argv = [
-            "worker", "--manifest", str(manifest), "--blend", str(blend), "--worker", "dell",
-            "--first", "1", "--last", "2", "--root", str(root), "--thermal-limit", "70",
+            "worker",
+            "--manifest",
+            str(manifest),
+            "--blend",
+            str(blend),
+            "--worker",
+            "dell",
+            "--first",
+            "1",
+            "--last",
+            "2",
+            "--root",
+            str(root),
+            "--thermal-limit",
+            "70",
         ]
         fixture = configure_fixture()["workers"]["dell"]
         configured = dict(
