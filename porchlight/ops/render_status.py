@@ -93,6 +93,21 @@ def snapshot(root: Path, worker: str, limit=80):
             continue
     entries.sort(key=lambda e: (e["modified_at"], str(e["job_id"])), reverse=True)
     disk = shutil.disk_usage(root)
+    extra = {}
+    if worker == "dell":
+        readings = []
+        try:
+            for h in Path("/sys/class/hwmon").glob("hwmon*"):
+                if (h / "name").read_text().strip() == "coretemp":
+                    for f in h.glob("temp*_input"):
+                        readings.append({"name": "coretemp", "c": int(f.read_text()) / 1000})
+        except (OSError, ValueError):
+            readings = []
+        try:
+            on_ac = Path("/sys/class/power_supply/AC/online").read_text().strip() == "1"
+        except OSError:
+            on_ac = False
+        extra = {"temperature": readings, "on_ac": on_ac}
     return {
         "worker": worker,
         "checked_at": utc_now(),
@@ -107,6 +122,7 @@ def snapshot(root: Path, worker: str, limit=80):
         "validated_chunks": sum(e["state"] == "validated" for e in entries),
         "recent_chunks": entries[:limit],
         "active_chunks": [e for e in entries if e["state"] in {"rendering", "validating"}][:10],
+        **extra,
     }
 
 
@@ -120,21 +136,26 @@ def load_snapshot(path: Path):
         return {"state": "unavailable"}
 
 
-def collect(vps_root: Path, output: Path, remote_args: list[str] | None = None):
+def collect(
+    vps_root: Path,
+    output: Path,
+    remote_args: list[str] | None = None,
+    dell_args: list[str] | None = None,
+):
     result = {"schema": 1, "checked_at": utc_now(), "nodes": []}
     result["nodes"].append(snapshot(vps_root, "vps"))
-    if remote_args:
+    for worker, args in (("ps4", remote_args), ("dell", dell_args)):
+        if not args:
+            continue
         try:
-            raw = subprocess.run(
-                remote_args, capture_output=True, text=True, check=True, timeout=20
-            ).stdout
+            raw = subprocess.run(args, capture_output=True, text=True, check=True, timeout=20).stdout
             data = json.loads(raw)
-            if data.get("worker") != "ps4" or data.get("online") is not True:
+            if data.get("worker") != worker or data.get("online") is not True:
                 raise ValueError("unexpected response")
             result["nodes"].append(data)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
             result["nodes"].append(
-                {"worker": "ps4", "checked_at": utc_now(), "online": False, "state": "unreachable"}
+                {"worker": worker, "checked_at": utc_now(), "online": False, "state": "unreachable"}
             )
     output.parent.mkdir(parents=True, exist_ok=True)
     tmp = output.with_suffix(".tmp")
@@ -148,9 +169,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("action", choices=["snapshot", "collect"])
     p.add_argument("--root", type=Path, required=True)
-    p.add_argument("--worker", choices=["vps", "ps4"], default="vps")
+    p.add_argument("--worker", choices=["vps", "ps4", "dell"], default="vps")
     p.add_argument("--output", type=Path)
     p.add_argument("--remote-argv-json", type=Path)
+    p.add_argument("--dell-dispatcher-config", type=Path)
     a = p.parse_args()
     if a.action == "snapshot":
         data = snapshot(a.root, a.worker)
@@ -160,7 +182,34 @@ def main():
         remote = json.loads(a.remote_argv_json.read_text()) if a.remote_argv_json else None
         if remote and (not isinstance(remote, list) or not all(isinstance(v, str) for v in remote)):
             p.error("remote argv must be a list of strings")
-        data = collect(a.root, a.output, remote)
+        dell_args = None
+        if a.dell_dispatcher_config:
+            from .dispatcher import config_load, dell_ssh_argv
+            import shlex
+
+            cfg = config_load(a.dell_dispatcher_config)
+            if "dell" not in cfg["workers"]:
+                p.error("Dell is not configured in dispatcher config")
+            dell_args = [
+                *dell_ssh_argv(cfg["dell_ssh"]),
+                shlex.join(
+                    [
+                        "/usr/bin/env",
+                        "PYTHONPATH=" + cfg["workers"]["dell"]["runtime"]["source"],
+                        "PYTHONDONTWRITEBYTECODE=1",
+                        "/usr/bin/python3",
+                        "-B",
+                        "-m",
+                        "porchlight.ops.render_status",
+                        "snapshot",
+                        "--root",
+                        cfg["workers"]["dell"]["runtime"]["jobs_root"],
+                        "--worker",
+                        "dell",
+                    ]
+                ),
+            ]
+        data = collect(a.root, a.output, remote, dell_args)
     print(json.dumps(data, indent=2))
 
 

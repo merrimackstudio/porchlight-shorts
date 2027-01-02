@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """PlotRoar: audited, local-only manifest renderer (Linux Python 3.10+)."""
 import argparse, datetime, fcntl, hashlib, json, os, re, shutil, signal, socket
-import subprocess, sys, time
-from pathlib import Path
+import subprocess, sys, time, tempfile
+from contextlib import ExitStack
+from pathlib import Path, PurePosixPath
 
 VERSION=1
 SAFE=re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$')
@@ -93,6 +94,167 @@ def thermal(limit):
     require(t is not None,'PS4 thermal sensor unavailable')
     require(t<limit,f'PS4 temperature {t:.1f} C at/above {limit:.1f} C; stopping owned job only')
     return t
+def load_dell_runtime(raw):
+    require(isinstance(raw,str) and raw,'Dell runtime configuration required')
+    d=json.loads(raw)
+    require(isinstance(d,dict) and set(d)=={'prefix','host','blender','python_deps'},
+            'Dell runtime configuration keys mismatch')
+    require(isinstance(d['host'],str) and d['host'] and socket.gethostname()==d['host'],
+            'Dell worker hostname mismatch')
+    for key in ('prefix','blender','python_deps'):
+        value=d[key]
+        require(isinstance(value,str) and value.startswith('/')
+                and '..' not in PurePosixPath(value).parts
+                and not any(ord(c)<32 or ord(c)==127 for c in value)
+                and '<' not in value and '>' not in value,
+                'invalid Dell runtime path')
+    prefix=PurePosixPath(d['prefix'])
+    require(str(prefix)!='/','Dell prefix cannot be /')
+    base=Path(d['prefix']).resolve(strict=True)
+    for key in ('blender','python_deps'):
+        p=PurePosixPath(d[key])
+        require(p==prefix or prefix in p.parents,'Dell runtime path outside worker directory')
+        resolved=Path(d[key]).resolve()
+        require(resolved==base or base in resolved.parents,'Dell runtime path outside worker directory')
+    require(':' not in d['python_deps'],'invalid Dell Python dependency path')
+    return d
+
+# Standalone worker copy; keep identical to porchlight/ops/dell.py GUARDS.
+DELL_GUARDS={
+    'sensor':'coretemp','max_cores':2,'throttled_cores':1,
+    'throttle_c':65.0,'pause_c':68.0,'resume_c':64.0,'hard_limit_c':70.0,
+    'min_free_bytes':int(10.5*1024**3),'require_ac':True,
+    'sample_seconds':0.25,'frame_cooldown_seconds':0.5,'chunk_frames':120,
+}
+
+class DellGuard:
+    """Fail-closed guard for Dell rendering and QC."""
+    def __init__(self,paths,hard_limit=70,python_deps=None):
+        self.paths=list(paths)
+        self.python_deps=python_deps
+        self.hard_limit=min(hard_limit,DELL_GUARDS['hard_limit_c'])
+        self.cpus=sorted(os.sched_getaffinity(0))
+        self.throttled=False
+        self.pauses=0
+        self.last_temp=None
+    def threads(self):
+        return DELL_GUARDS['throttled_cores'] if self.throttled else DELL_GUARDS['max_cores']
+    def __call__(self):
+        readings=[]
+        try:
+            for h in Path('/sys/class/hwmon').glob('hwmon*'):
+                if (h/'name').read_text().strip()==DELL_GUARDS['sensor']:
+                    for f in h.glob('temp*_input'):
+                        readings.append(int(f.read_text().strip())/1000)
+        except (OSError,ValueError) as e:
+            raise RuntimeError('Dell CPU package temperature unreadable') from e
+        require(readings,'Dell CPU package temperature unavailable')
+        t=max(readings)
+        require(-30<=t<=180,'Dell CPU package temperature invalid')
+        self.last_temp=t
+        require(t<self.hard_limit,f'Dell temperature {t:.2f} C at/above hard limit {self.hard_limit:.2f} C')
+        try: ac=Path('/sys/class/power_supply/AC/online').read_text().strip()=='1'
+        except OSError: ac=False
+        require(ac,'Dell is not on AC power')
+        for path in self.paths:
+            path=Path(path)
+            while not path.exists() and path!=path.parent: path=path.parent
+            require(shutil.disk_usage(path).free>=DELL_GUARDS['min_free_bytes'],
+                    'Dell disk free space below 10.5 GiB')
+        if t>=DELL_GUARDS['throttle_c']: self.throttled=True
+        return t
+    def start(self):
+        t=self()
+        require(t<=DELL_GUARDS['resume_c'],f'Dell too warm to start: {t:.2f} C')
+        return t
+    def allowed_cpus(self):
+        return set(self.cpus[:max(1,self.threads())])
+    def restrict(self,pid):
+        allowed=self.allowed_cpus()
+        for q in Path('/proc').glob('[0-9]*'):
+            try:
+                if os.getpgid(int(q.name))!=pid: continue
+                for task in (q/'task').iterdir():
+                    try:
+                        if os.sched_getaffinity(int(task.name))!=allowed:
+                            os.sched_setaffinity(int(task.name),allowed)
+                    except ProcessLookupError: pass
+            except (ProcessLookupError,FileNotFoundError): pass
+    def environment(self):
+        e=os.environ.copy()
+        n=str(self.threads())
+        require(self.python_deps,'Dell Python dependency path required')
+        e.update(PYTHONPATH=self.python_deps,PYTHONDONTWRITEBYTECODE='1',
+                 OMP_NUM_THREADS=n,OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1',LP_NUM_THREADS=n)
+        return e
+    def between_frames(self,status_cb=None):
+        time.sleep(DELL_GUARDS['frame_cooldown_seconds'])
+        t=self()
+        if t>=DELL_GUARDS['pause_c']:
+            self.pauses+=1
+            begin=time.monotonic()
+            while t>DELL_GUARDS['resume_c']:
+                require(time.monotonic()-begin<600,'Dell cooling timeout')
+                if status_cb: status_cb()
+                time.sleep(DELL_GUARDS['sample_seconds'])
+                t=self()
+        if status_cb: status_cb()
+
+def stop_dell_child(proc):
+    # Only signal the child process group created by this worker.
+    try: os.killpg(proc.pid,signal.SIGTERM)
+    except ProcessLookupError: pass
+    try: os.killpg(proc.pid,signal.SIGCONT)
+    except ProcessLookupError: pass
+    try: proc.wait(timeout=8)
+    except subprocess.TimeoutExpired: pass
+    try: os.killpg(proc.pid,signal.SIGKILL)
+    except ProcessLookupError: pass
+    proc.wait()
+
+def run_dell(cmd,f,guard,status_cb=None,timeout=None):
+    if guard()>=DELL_GUARDS['pause_c']:
+        guard.between_frames(status_cb)
+    allowed=guard.allowed_cpus()
+    proc=subprocess.Popen(cmd,stdout=f,stderr=subprocess.STDOUT,start_new_session=True,
+                          env=guard.environment(),
+                          preexec_fn=lambda:os.sched_setaffinity(0,allowed))
+    begin=time.monotonic()
+    paused=False
+    pause_begin=None
+    try:
+        while proc.poll() is None:
+            t=guard()
+            guard.restrict(proc.pid)
+            if not paused and t>=DELL_GUARDS['pause_c']:
+                os.killpg(proc.pid,signal.SIGSTOP)
+                paused=True;pause_begin=time.monotonic();guard.pauses+=1
+            elif paused and t<=DELL_GUARDS['resume_c']:
+                os.killpg(proc.pid,signal.SIGCONT)
+                paused=False
+            if paused:
+                require(time.monotonic()-pause_begin<600,'Dell cooling timeout')
+            if status_cb: status_cb()
+            if timeout is not None and time.monotonic()-begin>timeout:
+                raise subprocess.TimeoutExpired(cmd,timeout)
+            try: proc.wait(timeout=DELL_GUARDS['sample_seconds'])
+            except subprocess.TimeoutExpired: pass
+        if proc.returncode!=0: raise RuntimeError(f'command exit {proc.returncode}')
+        guard()
+    except BaseException:
+        stop_dell_child(proc)
+        raise
+
+def dell_scene_settings(blender,blend,guard):
+    with tempfile.TemporaryFile() as f:
+        run_dell([blender,'-b','--disable-autoexec',str(blend),'-t',str(guard.threads()),
+                  '--python-expr',PROBE],f,guard,timeout=90)
+        f.seek(0)
+        lines=[line for line in f.read().decode('utf8','replace').splitlines()
+               if line.startswith('PLOTROAR_SETTINGS=')]
+    require(len(lines)==1,'could not verify scene settings')
+    return json.loads(lines[0].split('=',1)[1])
+
 def scene_settings(blender,blend):
     r=subprocess.run([blender,'-b','--disable-autoexec',str(blend),'--python-expr',PROBE],
                      capture_output=True,text=True,timeout=90,check=True)
@@ -111,6 +273,10 @@ def readback(existing,first,last,job):
     for p in existing:
         require(not p.exists(),f'output already exists: {p}')
 def run_checked(cmd,log,guard=None,status_cb=None):
+    if isinstance(guard,DellGuard):
+        with open(log,'xb') as f:
+            run_dell(cmd,f,guard,status_cb)
+        return
     with open(log,'xb') as f:
         proc=subprocess.Popen(cmd,stdout=f,stderr=subprocess.STDOUT,start_new_session=True)
         try:
@@ -136,16 +302,24 @@ def verify_images(ffprobe,ffmpeg,folder,first,last,s,guard):
         with open(p,'rb') as f: require(f.read(8)==b'\x89PNG\r\n\x1a\n','bad PNG signature')
     fps=str(s['fps']/s['fps_base'])
     src=['-f','image2','-framerate',fps,'-start_number',str(first),'-i',str(folder/'frame_%04d.png')]
-    probe=subprocess.run([ffprobe,'-v','error',*src,'-count_frames','-select_streams','v:0',
-                          '-show_entries','stream=width,height,nb_read_frames,codec_name',
-                          '-of','json'],capture_output=True,text=True,check=True,timeout=180)
-    streams=json.loads(probe.stdout).get('streams',[])
+    probe_cmd=[ffprobe,'-v','error',*src,'-count_frames','-select_streams','v:0',
+               '-show_entries','stream=width,height,nb_read_frames,codec_name','-of','json']
+    if isinstance(guard,DellGuard):
+        with tempfile.TemporaryFile() as f:
+            run_dell(probe_cmd,f,guard,timeout=180)
+            f.seek(0)
+            probe_data=json.loads(f.read())
+    else:
+        probe=subprocess.run(probe_cmd,capture_output=True,text=True,check=True,timeout=180)
+        probe_data=json.loads(probe.stdout)
+    streams=probe_data.get('streams',[])
     require(len(streams)==1,'expected a single image video stream')
     info=streams[0]
     require(info['codec_name']=='png','unexpected codec')
     require(int(info['nb_read_frames'])==last-first+1,'ffprobe frame count mismatch')
     require((info['width'],info['height'])==(s['width']*s['resolution_percent']//100,s['height']*s['resolution_percent']//100),'render dimension mismatch')
-    run_checked([ffmpeg,'-nostdin','-hide_banner','-v','error','-xerror',*src,'-f','null','-'],folder/'decode.log',guard)
+    threads=['-threads',str(guard.threads())] if isinstance(guard,DellGuard) else []
+    run_checked([ffmpeg,'-nostdin','-hide_banner','-v','error','-xerror',*threads,*src,*threads,'-f','null','-'],folder/'decode.log',guard)
     outputs=[{'frame':n,'name':p.name,'bytes':p.stat().st_size,'sha256':digest(p)}
              for n,p in zip(range(first,last+1),files)]
     return info,outputs
@@ -161,8 +335,18 @@ def main():
     parser.add_argument('--root',type=Path)
     parser.add_argument('--dry-run',action='store_true')
     parser.add_argument('--thermal-limit',type=float,default=80)
+    parser.add_argument('--dell-runtime')
     a=parser.parse_args()
-    blender=shutil.which('blender'); ffmpeg=shutil.which('ffmpeg'); ffprobe=shutil.which('ffprobe')
+    dell=a.worker=='dell'
+    require(a.dell_runtime is None or dell,'Dell runtime configuration is only for Dell')
+    runtime=None
+    if dell and not a.inspect:
+        require(os.geteuid()!=0,'Dell worker must run as non-root')
+        runtime=load_dell_runtime(a.dell_runtime)
+        require(Path(runtime['blender']).is_file() and os.access(runtime['blender'],os.X_OK),
+                'Dell portable Blender missing')
+    blender=runtime['blender'] if runtime else shutil.which('blender')
+    ffmpeg=shutil.which('ffmpeg'); ffprobe=shutil.which('ffprobe')
     require(blender,'Blender missing')
     if a.inspect:
         require(not active_engines(),'render process already active; inspect later')
@@ -177,13 +361,21 @@ def main():
     ps4=socket.gethostname()=='plotroar-ps4'
     require(not ps4 or a.worker=='ps4','PS4 must be named ps4 in manifest')
     guard=(lambda:thermal(a.thermal_limit)) if ps4 else None
-    if guard: guard()
     root=a.root.resolve()
     blend=a.blend.resolve(strict=True)
+    if dell:
+        require(a.last-a.first+1<=DELL_GUARDS['chunk_frames'],'Dell chunk exceeds 120 frames')
+        require(s['blender']=='4.3.2','Dell manifest must use Blender 4.3.2')
+        base=Path(runtime['prefix']).resolve(strict=True)
+        for path in (root,blend,a.manifest.resolve(strict=True)):
+            require(path==base or base in path.parents,'Dell path outside worker directory')
+        guard=DellGuard([root,base],a.thermal_limit,runtime['python_deps'])
+        guard.start()
+    if guard: guard()
     require(blend.is_file() and blend.suffix.lower()=='.blend','expected exact .blend file')
     require(digest(blend)==m['input_sha256'],'input SHA256 mismatch')
     require(not active_engines(),f'existing render/encoder process: {active_engines()}')
-    current=scene_settings(blender,blend)
+    current=dell_scene_settings(blender,blend,guard) if dell else scene_settings(blender,blend)
     require(current==s,'Blender scene settings or version differ from manifest')
     job=root/m['job_id']
     folder=job/f'frames-{a.first:04d}-{a.last:04d}'
@@ -192,44 +384,72 @@ def main():
     if a.dry_run:
         print(json.dumps({'state':'dry-run passed','manifest_sha256':manifest_sha,
                           'settings':current,'worker':a.worker,'frame_range':[a.first,a.last],
-                          'thermal_c':temperature() if ps4 else None,'destination':str(folder)},indent=2))
+                          'thermal_c':guard.start() if dell else temperature() if ps4 else None,'destination':str(folder)},indent=2))
         return 0
-    root.mkdir(parents=True,exist_ok=True)
-    lockpath=root/'.plotroar-worker.lock'
-    with open(lockpath,'a+',encoding='utf8') as lock:
+    with ExitStack() as locks:
+        if dell:
+            dell_lock=locks.enter_context(open(base/'.plotroar-dell-render.lock','a+',encoding='utf8'))
+            try: fcntl.flock(dell_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError: raise RuntimeError('another managed job holds the Dell worker lock')
+        root.mkdir(parents=True,exist_ok=True)
+        lock=locks.enter_context(open(root/'.plotroar-worker.lock','a+',encoding='utf8'))
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError: raise RuntimeError('another managed job holds the worker lock')
-        require(not active_engines(),'existing render/encoder detected under lock')
-        if guard: guard()
-        job.mkdir(exist_ok=True)
-        readback([folder],a.first,a.last,job)
-        folder.mkdir(mode=0o750)
-        stat={'schema':VERSION,'job_id':m['job_id'],'worker':a.worker,'host':socket.gethostname(),
-              'manifest_sha256':manifest_sha,'input_sha256':m['input_sha256'],'settings':s,
-              'frame_start':a.first,'frame_end':a.last,'started_at':utc(),'state':'rendering'}
-        def update():
-            stat['frames_present']=sum(p.is_file() and p.stat().st_size>0 for p in frames(folder,a.first,a.last))
-            stat['updated_at']=utc()
-            if ps4: stat['temperature_c']=temperature()
-            snapshot(folder/'status.json',stat)
-        try:
-            update()
+        return render_locked(a,m,s,guard,ps4,dell,blender,ffmpeg,ffprobe,root,blend,job,folder,manifest_sha)
+
+def render_locked(a,m,s,guard,ps4,dell,blender,ffmpeg,ffprobe,root,blend,job,folder,manifest_sha):
+    require(not active_engines(),'existing render/encoder detected under lock')
+    if dell: guard.start()
+    elif guard: guard()
+    job.mkdir(exist_ok=True)
+    readback([folder],a.first,a.last,job)
+    folder.mkdir(mode=0o750)
+    stat={'schema':VERSION,'job_id':m['job_id'],'worker':a.worker,'host':socket.gethostname(),
+          'manifest_sha256':manifest_sha,'input_sha256':m['input_sha256'],'settings':s,
+          'frame_start':a.first,'frame_end':a.last,'started_at':utc(),'state':'rendering'}
+    def update():
+        stat['frames_present']=sum(p.is_file() and p.stat().st_size>0 for p in frames(folder,a.first,a.last))
+        stat['updated_at']=utc()
+        if ps4: stat['temperature_c']=temperature()
+        if dell:
+            stat['temperature_c']=guard.last_temp
+            stat['threads']=guard.threads()
+            stat['thermal_pauses']=guard.pauses
+        snapshot(folder/'status.json',stat)
+    try:
+        update()
+        if dell:
+            for frame in range(a.first,a.last+1):
+                cmd=[blender,'-b','--disable-autoexec',str(blend),'-t',str(guard.threads()),
+                     '-o',str(folder/'frame_####'),'-F','PNG','-x','1','-f',str(frame)]
+                run_checked(cmd,folder/f'render-{frame:04d}.log',guard,update)
+                guard.between_frames(update)
+        else:
             cmd=[blender,'-b','--disable-autoexec',str(blend),'-o',str(folder/'frame_####'),
                  '-F','PNG','-x','1','-s',str(a.first),'-e',str(a.last),'-a']
             run_checked(cmd,folder/'render.log',guard,update)
-            stat['state']='validating'; update()
-            info,outputs=verify_images(ffprobe,ffmpeg,folder,a.first,a.last,s,guard)
-            require(digest(blend)==m['input_sha256'],'input changed during job')
-            stat.update(state='validated',ffprobe=info,outputs=outputs,finished_at=utc())
-            update()
-            print(json.dumps({'state':'validated','status':str(folder/'status.json'),'frames':len(outputs)}))
-            return 0
-        except BaseException as exc:
-            stat.update(state='failed',error=str(exc)[:500],finished_at=utc())
-            update()
-            raise
+        stat['state']='validating'; update()
+        info,outputs=verify_images(ffprobe,ffmpeg,folder,a.first,a.last,s,guard)
+        require(digest(blend)==m['input_sha256'],'input changed during job')
+        if dell: guard()
+        stat.update(state='validated',ffprobe=info,outputs=outputs,finished_at=utc())
+        update()
+        print(json.dumps({'state':'validated','status':str(folder/'status.json'),'frames':len(outputs)}))
+        return 0
+    except BaseException as exc:
+        stat.update(state='failed',error=str(exc)[:500],finished_at=utc())
+        update()
+        raise
+def terminated(signum,frame):
+    raise RuntimeError(f'Dell worker interrupted by signal {signum}')
+
 if __name__=='__main__':
-    try: sys.exit(main())
+    try:
+        if any(x=='--worker' and i+1<len(sys.argv) and sys.argv[i+1]=='dell'
+               for i,x in enumerate(sys.argv)) or '--worker=dell' in sys.argv:
+            signal.signal(signal.SIGTERM,terminated)
+            signal.signal(signal.SIGHUP,terminated)
+        sys.exit(main())
     except (ValueError,RuntimeError,OSError,subprocess.SubprocessError) as e:
         print('ERROR:',e,file=sys.stderr); sys.exit(2)
 

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .controller import content_sha, require
 
-WORKERS = ("ps4", "vps")
+WORKERS = ("ps4", "vps", "dell")
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 SHA = re.compile(r"[a-f0-9]{64}\Z")
 SCHEMA = """
@@ -186,13 +186,22 @@ def _state(c):
         r is not None
         and type(r["revision"]) is int
         and r["revision"] >= 0
-        and all(r[k] in (0, 1) for k in ("paused", *WORKERS)),
+        and all(r[k] in (0, 1) for k in ("paused", "ps4", "vps")),
         "invalid control state",
     )
+    workers = {w: bool(r[w]) for w in ("ps4", "vps")}
+    # A separate additive table preserves existing databases. Until an operator
+    # explicitly controls Dell, it stays held and the legacy state shape remains.
+    if c.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dell_control'"
+    ).fetchone():
+        d = c.execute("SELECT enabled FROM dell_control WHERE id=1").fetchone()
+        require(d is not None and d["enabled"] in (0, 1), "invalid Dell control state")
+        workers["dell"] = bool(d["enabled"])
     return {
         "revision": r["revision"],
         "paused": bool(r["paused"]),
-        "workers": {w: bool(r[w]) for w in WORKERS},
+        "workers": workers,
     }
 
 
@@ -207,7 +216,7 @@ def claim_gate(path, worker, expected_uid=None):
     try:
         c.execute("BEGIN")
         state = _state(c)
-        yield not state["paused"] and state["workers"][worker], state["revision"]
+        yield not state["paused"] and state["workers"].get(worker, False), state["revision"]
     finally:
         if c.in_transaction:
             c.execute("ROLLBACK")
@@ -361,6 +370,17 @@ def apply(path, actor, request, *, now=None):
         elif a == "worker":
             s["workers"][p["worker"]] = p["enabled"]
         s["revision"] = rev
+        if "dell" in s["workers"]:
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS dell_control("
+                "id INTEGER PRIMARY KEY CHECK(id=1), "
+                "enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))"
+            )
+            c.execute(
+                "INSERT INTO dell_control VALUES(1,?) "
+                "ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled",
+                (int(s["workers"]["dell"]),),
+            )
         c.execute(
             "UPDATE state SET revision=?,paused=?,ps4=?,vps=? WHERE id=1",
             (rev, int(s["paused"]), int(s["workers"]["ps4"]), int(s["workers"]["vps"])),

@@ -27,6 +27,7 @@ import uuid
 from contextlib import contextmanager, nullcontext
 from pathlib import Path, PurePosixPath
 
+from . import dell
 from .control import claim_gate, process_identity, state_binding, write_gate_status
 from .control import read_state as read_control_state
 from .controller import (
@@ -195,8 +196,47 @@ def validate_ssh(c):
     return c
 
 
+def validate_dell_ssh(c):
+    require(
+        isinstance(c, dict) and set(c) == {"host", "port", "user", "identity_file", "known_hosts_file"},
+        "Dell SSH config keys mismatch",
+    )
+    host = c["host"]
+    labels = host.split(".") if isinstance(host, str) else []
+    require(
+        isinstance(host, str)
+        and len(host) <= 253
+        and len(labels) >= 3
+        and labels[-2:] == ["ts", "net"]
+        and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels),
+        "invalid configured Dell Tailscale host",
+    )
+    require(type(c["port"]) is int and 1 <= c["port"] <= 65535, "invalid Dell SSH port")
+    require(
+        isinstance(c["user"], str)
+        and re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", c["user"])
+        and c["user"] != "root",
+        "invalid Dell SSH user",
+    )
+    abs_path(c["identity_file"])
+    abs_path(c["known_hosts_file"])
+    return c
+
+
+def dell_ssh_argv(c):
+    c = validate_dell_ssh(c)
+    argv = _ssh_options(c)
+    return [*argv[:-1], "-F", "/dev/null", "-o", "ClearAllForwardings=yes",
+            "-o", "UpdateHostKeys=no", "-o", "PasswordAuthentication=no",
+            "-o", "KbdInteractiveAuthentication=no", argv[-1]]
+
+
 def ssh_argv(c):
     c = validate_ssh(c)
+    return _ssh_options(c)
+
+
+def _ssh_options(c):
     return [
         "/usr/bin/ssh",
         "-p",
@@ -253,7 +293,10 @@ def validate_config(cfg):
         "lease_ttl",
         "max_runtime_seconds",
     }
-    require(set(cfg) == expected, "dispatcher config keys mismatch")
+    require(
+        set(cfg) == expected or set(cfg) == expected | {"dell_ssh"},
+        "dispatcher config keys mismatch",
+    )
     for k in ("database", "state_dir", "artifact_dir", "status_snapshot", "credit_sample"):
         abs_path(cfg[k])
     for k, low, high in (
@@ -271,13 +314,17 @@ def validate_config(cfg):
         "lease TTL too short for native preflight",
     )
     require(
-        isinstance(cfg["workers"], dict) and cfg["workers"] and set(cfg["workers"]) <= {"ps4", "vps"},
-        "only fixed PS4 and VPS transports supported",
+        isinstance(cfg["workers"], dict)
+        and cfg["workers"]
+        and set(cfg["workers"]) <= {"ps4", "vps", "dell"},
+        "only fixed PS4, VPS and Dell transports supported",
     )
     for name, w in cfg["workers"].items():
         keys = {"prefix", "host", "blender_versions", "engines", "min_credit_headroom"}
         if name == "vps":
             keys.add("run_as")
+        if name == "dell":
+            keys.add("runtime")
         require(isinstance(w, dict) and set(w) == keys, "bad worker config")
         if name == "vps":
             require(
@@ -292,6 +339,29 @@ def validate_config(cfg):
         )
         if name == "ps4":
             require(w["host"] == "plotroar-ps4", "PS4 hostname must be plotroar-ps4")
+        if name == "dell":
+            other_hosts = {
+                other.get("host")
+                for key, other in cfg["workers"].items()
+                if key != "dell" and isinstance(other, dict)
+            }
+            require(w["host"] not in other_hosts, "Dell hostname must differ from other workers")
+            runtime = w["runtime"]
+            require(
+                isinstance(runtime, dict) and set(runtime) == dell.RUNTIME_KEYS,
+                "Dell runtime config keys mismatch",
+            )
+            for value in [w["prefix"], *runtime.values()]:
+                abs_path(value, w["prefix"])
+                require(
+                    "<" not in value and ">" not in value,
+                    "replace Dell runtime placeholders before use",
+                )
+            require(":" not in runtime["python_deps"], "invalid Dell Python dependency path")
+            require(
+                w["blender_versions"] == [dell.BLENDER_VERSION],
+                "Dell must use its existing Blender 4.3.2 runtime",
+            )
         require(w["prefix"] != "/", "worker prefix cannot be /")
         # Reuse controller capability schema validation; actual telemetry arrives later.
         validate_capabilities(
@@ -300,10 +370,10 @@ def validate_config(cfg):
                 "blender_versions": w["blender_versions"],
                 "engines": w["engines"],
                 "ready": False,
-                "requires_temperature": name == "ps4",
+                "requires_temperature": name in ("ps4", "dell"),
                 "temperature_c": None,
-                "max_start_temperature_c": 71 if name == "ps4" else None,
-                "budget_mode": "local" if name == "ps4" else "credits",
+                "max_start_temperature_c": start_temperature_limit(name),
+                "budget_mode": "local" if name in ("ps4", "dell") else "credits",
                 "credit_remaining": None,
                 "min_credit_headroom": w["min_credit_headroom"],
             },
@@ -312,6 +382,16 @@ def validate_config(cfg):
         validate_ssh(cfg["ps4_ssh"])
     else:
         require(cfg["ps4_ssh"] is None, "unused PS4 SSH config must be null")
+    if "dell" in cfg["workers"]:
+        validate_dell_ssh(cfg.get("dell_ssh"))
+        other = cfg.get("ps4_ssh")
+        if other is not None:
+            require(
+                cfg["dell_ssh"]["identity_file"] != other["identity_file"],
+                "Dell must use a separate SSH identity from PS4",
+            )
+    else:
+        require(cfg.get("dell_ssh") is None, "unused Dell SSH config must be null")
     require(isinstance(cfg["jobs"], dict), "jobs must be a mapping")
     for job, mappings in cfg["jobs"].items():
         require(isinstance(job, str) and SAFE.fullmatch(job), "invalid job mapping name")
@@ -495,6 +575,49 @@ def worker_snapshot(cfg, now):
         return {}
 
 
+def start_temperature_limit(name):
+    if name == "ps4":
+        return 71
+    if name == "dell":
+        # Controller uses an exclusive upper bound; Dell readiness enforces the
+        # exact inclusive limit, including equality at resume temperature.
+        return dell.GUARDS["resume_c"] + 0.001
+    return None
+
+
+def dell_readiness(cfg, node, probe):
+    values = node.get("temperature")
+    temps = []
+    if isinstance(values, list):
+        for x in values:
+            if not isinstance(x, dict):
+                return False, "dell_temperature_unknown", None
+            temps.append(x.get("c"))
+    disk = node.get("disk")
+    free = disk.get("free") if isinstance(disk, dict) else None
+    problem = dell.start_problem(temps, free, node.get("on_ac"), cfg["min_disk_free_bytes"])
+    temp = max(temps) if temps and not (
+        any(type(t) not in (int, float) or not math.isfinite(t) for t in temps)
+    ) else None
+    if problem:
+        return False, problem, temp
+    if probe is not None:
+        if probe.get("host") != cfg["workers"]["dell"]["host"]:
+            return False, "worker_host_mismatch", temp
+        if probe.get("engines_active") != [] or not all(
+            probe.get(k) is True for k in ("blender_present", "ffmpeg_present", "ffprobe_present")
+        ):
+            return False, "renderer_or_encoder_active_or_unavailable", temp
+        measured = probe.get("temperature_c")
+        problem = dell.start_problem(
+            [measured], probe.get("free_bytes"), probe.get("on_ac"), cfg["min_disk_free_bytes"]
+        )
+        if problem:
+            return False, problem, measured
+        temp = max(temp, measured)
+    return True, None, temp
+
+
 def readiness(cfg, worker, nodes, credit, probe=None):
     node = nodes.get(worker)
     if node is None:
@@ -503,6 +626,8 @@ def readiness(cfg, worker, nodes, credit, probe=None):
         return False, "worker_activity_unknown", None
     if node["active_chunks"]:
         return False, "active_native_chunks", None
+    if worker == "dell":
+        return dell_readiness(cfg, node, probe)
     values = node.get("temperature")
     temp = None
     if isinstance(values, list):
@@ -540,7 +665,19 @@ class Transport:
         self.cfg = cfg
 
     def argv(self, worker, argv):
-        require(worker in {"ps4", "vps"}, "unsupported transport")
+        require(worker in {"ps4", "vps", "dell"}, "unsupported transport")
+        if worker == "dell":
+            args = list(argv)
+            if args and args[0] == dell.WORKER_EXECUTABLE:
+                w = self.cfg["workers"]["dell"]
+                runtime = {
+                    "prefix": w["prefix"],
+                    "host": w["host"],
+                    "blender": w["runtime"]["blender"],
+                    "python_deps": w["runtime"]["python_deps"],
+                }
+                args += ["--dell-runtime", json.dumps(runtime, sort_keys=True)]
+            return [*dell_ssh_argv(self.cfg["dell_ssh"]), shlex.join(args)]
         if worker == "vps":
             target = self.cfg["workers"]["vps"]["run_as"]
             require(target != "root", "native VPS work cannot run as root")
@@ -554,7 +691,14 @@ class Transport:
 
     def probe(self, worker):
         r = subprocess.run(
-            self.argv(worker, ["/usr/bin/python3", "-c", PROBE]),
+            self.argv(
+                worker,
+                [
+                    "/usr/bin/python3",
+                    "-c",
+                    dell.probe_source(self.cfg["workers"]["dell"]) if worker == "dell" else PROBE,
+                ],
+            ),
             capture_output=True,
             text=True,
             timeout=25,
@@ -609,7 +753,7 @@ class Transport:
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         raw = Path(f"/proc/{proc.pid}/stat").read_text()
         start = raw.rsplit(")", 1)[1].split()[19]
-        return f"{'ssh-client' if worker == 'ps4' else 'native'}:{boot}:{proc.pid}:{start}"
+        return f"{'ssh-client' if worker in ('ps4', 'dell') else 'native'}:{boot}:{proc.pid}:{start}"
 
     def receipt(self, worker, native_folder):
         p = str(PurePosixPath(native_folder) / "status.json")
@@ -714,7 +858,7 @@ class Transport:
             archive.unlink(missing_ok=True)
 
 
-def receipt_entries(claim, receipt, cap):
+def receipt_entries(claim, receipt, cap, dell_host=None):
     m = claim["manifest"]
     want = {
         "schema": 1,
@@ -732,6 +876,11 @@ def receipt_entries(claim, receipt, cap):
     )
     if claim["worker"] == "ps4":
         require(receipt.get("host") == "plotroar-ps4", "receipt host mismatch")
+    if claim["worker"] == "dell":
+        require(
+            isinstance(dell_host, str) and receipt.get("host") == dell_host,
+            "receipt host mismatch",
+        )
     state = receipt.get("state")
     if state == "failed":
         require(
@@ -837,11 +986,11 @@ class Dispatcher:
             "blender_versions": w["blender_versions"],
             "engines": w["engines"],
             "ready": ready,
-            "requires_temperature": name == "ps4",
+            "requires_temperature": name in ("ps4", "dell"),
             "temperature_c": temp,
-            "max_start_temperature_c": 71 if name == "ps4" else None,
-            "budget_mode": "local" if name == "ps4" else "credits",
-            "credit_remaining": None if name == "ps4" else credit,
+            "max_start_temperature_c": start_temperature_limit(name),
+            "budget_mode": "local" if name in ("ps4", "dell") else "credits",
+            "credit_remaining": None if name in ("ps4", "dell") else credit,
             "min_credit_headroom": w["min_credit_headroom"],
         }
 
@@ -884,7 +1033,12 @@ class Dispatcher:
 
     def _finish(self, ctl, path, record, receipt, recovered=False):
         c = record["claim"]
-        entries = receipt_entries(c, receipt, self.cfg["max_transfer_bytes"])
+        entries = receipt_entries(
+            c,
+            receipt,
+            self.cfg["max_transfer_bytes"],
+            dell_host=self.cfg["workers"].get("dell", {}).get("host"),
+        )
         if entries is None:
             ctl.reconcile(c["token"], "failed", "Verified exact terminal native failed receipt")
             record["phase"] = "failed"
@@ -1191,6 +1345,8 @@ class Dispatcher:
             for worker in self.cfg["workers"]:
                 if self.stop_requested:
                     break
+                if worker == "dell" and self.control_state is None:
+                    continue  # Dell always requires an explicit operator enable.
                 if self.control_state is not None and not self.control_status.get("workers", {}).get(
                     worker, False
                 ):

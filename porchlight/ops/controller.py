@@ -273,6 +273,12 @@ def validate_capabilities(name, c):
             c["requires_temperature"] and c["max_start_temperature_c"] <= 71,
             "PS4 must report temperature and use a start threshold <=71 C",
         )
+    if name == "dell":
+        require(
+            c["requires_temperature"] and c["max_start_temperature_c"] <= 64.001,
+            "Dell must report temperature and use a start threshold <=64 C",
+        )
+        require(c["budget_mode"] == "local", "Dell must use local budget mode")
     require(c["budget_mode"] in {"local", "credits"}, "invalid budget mode")
     require(
         c["credit_remaining"] is None
@@ -339,6 +345,8 @@ def dispatch_argv(claim, manifest_path, blend_path, output_root):
     ]
     if worker == "ps4":
         argv += ["--thermal-limit", "78"]
+    if worker == "dell":
+        argv += ["--thermal-limit", "70"]
     return argv
 
 

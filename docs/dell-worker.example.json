@@ -1,0 +1,37 @@
+{
+  "workers": {
+    "dell": {
+      "prefix": "<dell-paths>",
+      "host": "<dell-os-hostname>",
+      "blender_versions": [
+        "4.3.2"
+      ],
+      "engines": [
+        "BLENDER_EEVEE_NEXT"
+      ],
+      "min_credit_headroom": 0,
+      "runtime": {
+        "blender": "<dell-paths>/<dell-blender-executable>",
+        "python_deps": "<dell-paths>/<dell-python-deps>",
+        "source": "<dell-paths>/<dell-source-directory>",
+        "jobs_root": "<dell-paths>/<dell-jobs-directory>"
+      }
+    }
+  },
+  "dell_ssh": {
+    "host": "<dell-ssh-target>",
+    "port": 22,
+    "user": "<dell-ssh-user>",
+    "identity_file": "<dell-ssh-identity-file>",
+    "known_hosts_file": "<dell-known-hosts-file>"
+  },
+  "jobs": {
+    "<approved-job-id>": {
+      "dell": {
+        "manifest": "<dell-paths>/<dell-job-manifest>",
+        "blend": "<dell-paths>/<dell-job-blend>",
+        "root": "<dell-paths>/<dell-jobs-directory>"
+      }
+    }
+  }
+}

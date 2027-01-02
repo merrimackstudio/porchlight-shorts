@@ -248,3 +248,55 @@ creative content generation are separate authorized pipelines; this module
 does not generate scripts, alter animations, auto-upload, or claim a physically
 rendered historical job without actual imported receipts.
 
+
+## Optional Dell worker
+
+The Dell is a third fixed worker and is absent unless explicitly configured.
+Existing VPS/PS4 configurations remain valid. No Dell address, hostname, or
+machine-specific path is stored in the repository.
+
+Copy the sections from [dell-worker.example.json](dell-worker.example.json) into
+the existing private mode-0600 dispatcher configuration, stored outside the
+repository. Merge the worker and job entries; do not replace the other workers.
+Fill in every placeholder before enabling Dell. Unfilled template values are
+rejected.
+
+- <dell-ssh-target>: the Dell's private Tailscale DNS name. Use the host portion
+  for dell_ssh.host and a non-root user for dell_ssh.user.
+- <dell-os-hostname>: the Dell's actual operating-system hostname, used to
+  verify probes, native execution, and receipts.
+- <dell-host-key>: the independently verified SSH host public key. Store it only
+  in the private known-hosts file referenced by dell_ssh.known_hosts_file.
+- <dell-ssh-identity-file>: path to the Dell's existing separate SSH identity.
+  It must differ from the PS4 identity-file path. Do not copy or share keys.
+- <dell-paths>: absolute worker directory on the Dell. All runtime, source,
+  input, and output paths must be inside this directory. runtime.blender is
+  the existing Blender 4.3.2 executable, runtime.python_deps supplies
+  PYTHONPATH, runtime.source is the source checkout used by the status
+  collector, and runtime.jobs_root is the job output directory it scans.
+
+The dispatcher passes only the required runtime paths and expected hostname to
+the Dell's native worker. The native worker refuses Dell jobs without that
+configuration or when its hostname does not match.
+
+After owner review, install the matching native worker from
+ops/worker/plotroar-render-worker on the Dell as a separately reviewed change,
+and place job outputs in the configured runtime.jobs_root directory. Pass
+--dell-dispatcher-config with the private config path to
+porchlight.ops.render_status collect to collect its telemetry. The dispatcher
+must run with --control-state; Dell remains held until an operator enables it
+in the control cockpit. Legacy control databases remain unchanged until the
+first Dell control action, which adds a separate Dell table.
+
+The Dell starts and resumes only at or below 64 C. It uses two cores, drops to
+one core for the rest of the chunk at 65 C, pauses at 68 C, and aborts at 70 C.
+It requires AC power and at least 10.5 GiB free, samples every 0.25 seconds,
+and cools for 0.5 seconds after each frame. Jobs remain immutable manifests
+with disjoint worker-specific ranges; porchlight.ops.dell.split_chunks can
+prepare 120-frame segments for a new job. This integration uses the existing
+Blender dispatcher; it does not add ModernGL dispatch.
+
+Rollback: hold the Dell in the control cockpit, reconcile any active Dell
+allocation without automatically redispatching it, then restore the previous
+dispatcher and worker software and remove the optional Dell configuration.
+The additive Dell control table can remain unused.
