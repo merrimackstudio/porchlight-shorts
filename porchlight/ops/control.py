@@ -192,9 +192,7 @@ def _state(c):
     workers = {w: bool(r[w]) for w in ("ps4", "vps")}
     # A separate additive table preserves existing databases. Until an operator
     # explicitly controls Dell, it stays held and the legacy state shape remains.
-    if c.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dell_control'"
-    ).fetchone():
+    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dell_control'").fetchone():
         d = c.execute("SELECT enabled FROM dell_control WHERE id=1").fetchone()
         require(d is not None and d["enabled"] in (0, 1), "invalid Dell control state")
         workers["dell"] = bool(d["enabled"])

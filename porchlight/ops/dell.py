@@ -37,9 +37,7 @@ def _finite(x):
 
 def start_problem(temperatures, free_bytes, on_ac, min_disk_free_bytes=0):
     """Return a refusal reason unless a new Dell chunk may start safely."""
-    if not temperatures or any(
-        not _finite(t) or not -30 <= t <= 180 for t in temperatures
-    ):
+    if not temperatures or any(not _finite(t) or not -30 <= t <= 180 for t in temperatures):
         return "dell_temperature_unknown"
     if max(temperatures) > GUARDS["resume_c"]:
         return "dell_thermal_gate"

@@ -226,9 +226,20 @@ def validate_dell_ssh(c):
 def dell_ssh_argv(c):
     c = validate_dell_ssh(c)
     argv = _ssh_options(c)
-    return [*argv[:-1], "-F", "/dev/null", "-o", "ClearAllForwardings=yes",
-            "-o", "UpdateHostKeys=no", "-o", "PasswordAuthentication=no",
-            "-o", "KbdInteractiveAuthentication=no", argv[-1]]
+    return [
+        *argv[:-1],
+        "-F",
+        "/dev/null",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "UpdateHostKeys=no",
+        "-o",
+        "PasswordAuthentication=no",
+        "-o",
+        "KbdInteractiveAuthentication=no",
+        argv[-1],
+    ]
 
 
 def ssh_argv(c):
@@ -596,9 +607,11 @@ def dell_readiness(cfg, node, probe):
     disk = node.get("disk")
     free = disk.get("free") if isinstance(disk, dict) else None
     problem = dell.start_problem(temps, free, node.get("on_ac"), cfg["min_disk_free_bytes"])
-    temp = max(temps) if temps and not (
-        any(type(t) not in (int, float) or not math.isfinite(t) for t in temps)
-    ) else None
+    temp = (
+        max(temps)
+        if temps and not (any(type(t) not in (int, float) or not math.isfinite(t) for t in temps))
+        else None
+    )
     if problem:
         return False, problem, temp
     if probe is not None:
